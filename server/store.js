@@ -5,16 +5,24 @@ import bcrypt from 'bcryptjs'
 import {
   EMPTY_DB,
   bindDb,
+  fetchCollection,
   flushDb,
+  getDbStatus,
   getDriver,
   getLastError,
   initDb,
+  isReadOnly,
+  isCollectionLoaded,
   loadDb,
+  markAllLoaded,
+  queryRows,
   scheduleSave,
 } from './db.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-const SEED_DIR = path.join(ROOT, 'data', 'seed')
+const SEED_DIR = process.env.MEMORA_SEED_DIR
+  ? path.resolve(process.env.MEMORA_SEED_DIR)
+  : path.join(ROOT, 'data', 'seed')
 
 export const UPLOAD_DIR = path.join(ROOT, 'public', 'uploads')
 export const UPLOAD_THUMB_DIR = path.join(UPLOAD_DIR, 'thumbs')
@@ -75,18 +83,30 @@ export function ensureAdmin(db) {
 // ---------------------------------------------------------------------------
 export async function initStore() {
   const driver = await initDb()
-  let db = await loadDb()
+  // 启动只加载鉴权和设置需要的小集合；照片/相册/回收站等到真正访问时再加载。
+  let db = await loadDb({ collections: ['users'] })
 
   if (!db.users.length) {
-    db = seedDatabase(db)
-    await flushDb(db)
+    // 只有真的空库才播种；如果已经有照片但缺管理员，只补管理员，不能覆盖照片。
+    const hasPhotos =
+      getDriver() === 'turso'
+        ? (await countPhotos({ includeHidden: true })) > 0
+        : db.photos.length > 0
+    if (!hasPhotos) {
+      db = seedDatabase(db)
+      markAllLoaded()
+      await flushDb(db)
+    }
   }
   const admin = ensureAdmin(db)
-  if (admin.changed) await flushDb(db)
+  if (admin.changed) {
+    // 只写 users/settings；未加载的 photos 等集合会被 flushDb 自动跳过。
+    await flushDb(db)
+  }
 
   cache = db
   bindDb(db)
-  console.log(`[store] driver=${driver} photos=${db.photos.length} albums=${db.albums.length}`)
+  console.log(`[store] driver=${driver} 已按需加载（启动不载入照片列表）`)
   if (admin.generated) {
     console.warn('[admin] 已创建管理员（随机初始密码，仅显示这一次）:')
     console.warn(`[admin]   email:     ${admin.email}`)
@@ -105,6 +125,35 @@ export function isReady() {
   return Boolean(cache)
 }
 
+export function dbCollectionsLoaded() {
+  return {
+    users: isCollectionLoaded('users'),
+    photos: isCollectionLoaded('photos'),
+    albums: isCollectionLoaded('albums'),
+    albumPhotos: isCollectionLoaded('albumPhotos'),
+    reactions: isCollectionLoaded('reactions'),
+    trash: isCollectionLoaded('trash'),
+  }
+}
+
+/**
+ * 按需加载集合。管理端接口在鉴权后统一调用 ensureAllCollections()，
+ * 公共分页接口只加载自己需要的集合，避免启动/首页把几万张照片全部读进内存。
+ */
+export async function ensureCollections(names = []) {
+  if (!cache) throw new Error('数据层尚未初始化，请先 await initStore()')
+  for (const name of new Set(names)) {
+    if (!name || isCollectionLoaded(name)) continue
+    const rows = await fetchCollection(name)
+    cache[name] = rows
+  }
+  return cache
+}
+
+export async function ensureAllCollections() {
+  return ensureCollections(['photos', 'albums', 'albumPhotos', 'reactions', 'trash'])
+}
+
 export function saveDb(immediate = false) {
   scheduleSave(immediate)
 }
@@ -113,7 +162,7 @@ export async function flushNow() {
   await flushDb(cache)
 }
 
-export { getDriver, getLastError }
+export { getDbStatus, getDriver, getLastError, isReadOnly }
 
 function readSeed(name, fallback) {
   try {
@@ -221,6 +270,229 @@ export function findAlbum(id) {
   return listAlbums().find((a) => a.id === Number(id)) || null
 }
 
+// ---------------------------------------------------------------------------
+// 公共读取：Turso 模式下直接分页查询，不把 photos 全量读进内存。
+// ---------------------------------------------------------------------------
+
+const PHOTO_SORT =
+  "COALESCE(NULLIF(json_extract(data,'$.dateTaken'),''), NULLIF(json_extract(data,'$.lastModified'),'')) DESC, position ASC"
+
+function parsePhotoRows(rows) {
+  const list = []
+  for (const row of rows || []) {
+    try {
+      list.push(JSON.parse(String(row.data)))
+    } catch {}
+  }
+  return list
+}
+
+function photoFilter(includeHidden, query) {
+  const clauses = ["collection='photos'"]
+  const args = []
+  if (!includeHidden) clauses.push("COALESCE(json_extract(data,'$.hidden'),0)=0")
+  const keyword = String(query || '').trim().toLowerCase()
+  if (keyword) {
+    const like = `%${keyword}%`
+    clauses.push(`(
+      lower(COALESCE(json_extract(data,'$.title'),'')) LIKE ?
+      OR lower(COALESCE(json_extract(data,'$.id'),'')) LIKE ?
+      OR lower(COALESCE(json_extract(data,'$.description'),'')) LIKE ?
+      OR EXISTS (
+        SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.tags'),'[]'))
+        WHERE lower(value) LIKE ?
+      )
+    )`)
+    args.push(like, like, like, like)
+  }
+  return { sql: clauses.join(' AND '), args }
+}
+
+function matchesKeyword(photo, keyword) {
+  if (!keyword) return true
+  const text = [photo.title, photo.id, photo.description, ...(photo.tags || [])]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+  return text.includes(keyword)
+}
+
+export async function listPhotosPage({
+  limit = 24,
+  offset = 0,
+  includeHidden = false,
+  query = '',
+} = {}) {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 24)))
+  const safeOffset = Math.max(0, Math.floor(Number(offset) || 0))
+  if (getDriver() === 'turso') {
+    const filter = photoFilter(includeHidden, query)
+    const rows = await queryRows(
+      `SELECT data FROM records WHERE ${filter.sql}
+       ORDER BY ${PHOTO_SORT} LIMIT ? OFFSET ?`,
+      [...filter.args, safeLimit, safeOffset],
+    )
+    return parsePhotoRows(rows)
+  }
+  await ensureCollections(['photos'])
+  const keyword = String(query || '').trim().toLowerCase()
+  return listPhotos({ includeHidden })
+    .filter((photo) => matchesKeyword(photo, keyword))
+    .slice(safeOffset, safeOffset + safeLimit)
+}
+
+export async function countPhotos({ includeHidden = false, query = '' } = {}) {
+  if (getDriver() === 'turso') {
+    const filter = photoFilter(includeHidden, query)
+    const rows = await queryRows(
+      `SELECT COUNT(*) AS n FROM records WHERE ${filter.sql}`,
+      filter.args,
+    )
+    return Number(rows?.[0]?.n) || 0
+  }
+  await ensureCollections(['photos'])
+  const keyword = String(query || '').trim().toLowerCase()
+  return listPhotos({ includeHidden }).filter((photo) => matchesKeyword(photo, keyword)).length
+}
+
+/** 按需取单张照片；公共详情页不再为了找一张图而加载整个 photos 集合。 */
+export async function findPhotoAsync(id) {
+  if (getDriver() === 'turso') {
+    const rows = await queryRows(
+      "SELECT data FROM records WHERE collection='photos' AND id = ? LIMIT 1",
+      [String(id)],
+    )
+    if (!rows?.length) return null
+    try {
+      return JSON.parse(String(rows[0].data))
+    } catch {
+      return null
+    }
+  }
+  await ensureCollections(['photos'])
+  return findPhoto(id)
+}
+
+/** 相册和关联表通常远小于照片表，按需加载这两个集合即可完成相册页。 */
+export async function listAlbumsAsync() {
+  await ensureCollections(['albums', 'albumPhotos'])
+  return listAlbums()
+}
+
+export async function findAlbumAsync(id) {
+  const albums = await listAlbumsAsync()
+  return albums.find((a) => a.id === Number(id)) || null
+}
+
+/** 相册列表卡片只需要每个相册前 3 张照片做封面，不需要整站照片。 */
+export async function listAlbumsWithCovers() {
+  const albums = await listAlbumsAsync()
+  if (getDriver() === 'turso') {
+    for (const album of albums) {
+      const ids = (album.photoIds || []).slice(0, 3)
+      if (!ids.length) {
+        album.covers = []
+        continue
+      }
+      const rows = await queryRows(
+        `SELECT data FROM records
+         WHERE collection='photos' AND id IN (${ids.map(() => '?').join(',')})`,
+        ids,
+      )
+      const byId = new Map()
+      for (const row of rows || []) {
+        try {
+          const photo = JSON.parse(String(row.data))
+          if (!photo.hidden) byId.set(String(photo.id), photo)
+        } catch {}
+      }
+      album.covers = ids.map((id) => byId.get(String(id))).filter(Boolean)
+    }
+    return albums
+  }
+
+  // 本地 JSON 模式本身是全量解析，直接从缓存里取即可。
+  await ensureCollections(['photos'])
+  const byId = new Map(getDb().photos.filter((p) => !p.hidden).map((p) => [String(p.id), p]))
+  for (const album of albums) {
+    album.covers = (album.photoIds || [])
+      .slice(0, 3)
+      .map((id) => byId.get(String(id)))
+      .filter(Boolean)
+  }
+  return albums
+}
+
+/** 单张照片的表态；只加载 reactions 集合，不触碰 photos。 */
+export async function reactionsForPhoto(photoId) {
+  await ensureCollections(['reactions'])
+  return getDb().reactions.filter((r) => r.photoId === photoId)
+}
+
+/** 地图/地球页：只取带经纬度的照片，避免把无坐标照片也塞进内存和网络。 */
+export async function listGeoPhotos({ limit = 5000 } = {}) {
+  const safeLimit = Math.max(1, Math.min(5000, Math.floor(Number(limit) || 5000)))
+  if (getDriver() === 'turso') {
+    const rows = await queryRows(
+      `SELECT data FROM records
+       WHERE collection='photos'
+         AND COALESCE(json_extract(data,'$.hidden'),0)=0
+         AND json_extract(data,'$.latitude') IS NOT NULL
+         AND json_extract(data,'$.longitude') IS NOT NULL
+       ORDER BY ${PHOTO_SORT} LIMIT ?`,
+      [safeLimit],
+    )
+    return parsePhotoRows(rows)
+  }
+  await ensureCollections(['photos'])
+  return listPhotos()
+    .filter((photo) => typeof photo.latitude === 'number' && typeof photo.longitude === 'number')
+    .slice(0, safeLimit)
+}
+
+/** 相册详情：只查这个相册的照片，不再为了一个相册加载整站照片。 */
+export async function listAlbumPhotos(albumId) {
+  const album = await findAlbumAsync(albumId)
+  if (!album) return null
+  const ids = album.photoIds || []
+  if (!ids.length) return { album, photos: [] }
+
+  let rows = []
+  if (getDriver() === 'turso') {
+    // SQLite 的变量上限有限，按 200 一组查询。
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200)
+      const found = await queryRows(
+        `SELECT data FROM records
+         WHERE collection='photos' AND id IN (${chunk.map(() => '?').join(',')})`,
+        chunk,
+      )
+      rows.push(...(found || []))
+    }
+  } else {
+    await ensureCollections(['photos'])
+    const byId = new Map(getDb().photos.map((photo) => [String(photo.id), photo]))
+    return {
+      album,
+      photos: ids
+        .map((id) => byId.get(String(id)))
+        .filter((photo) => photo && !photo.hidden),
+    }
+  }
+
+  const byId = new Map()
+  for (const row of rows) {
+    try {
+      const photo = JSON.parse(String(row.data))
+      if (!photo.hidden) byId.set(String(photo.id), photo)
+    } catch {}
+  }
+  return {
+    album,
+    photos: ids.map((id) => byId.get(String(id))).filter(Boolean),
+  }
+}
+
 export function newPhotoId(filename) {
   const base = path
     .basename(filename, path.extname(filename))
@@ -324,5 +596,84 @@ export function stats() {
     trash: db.trash.length,
     tags: [...new Set(db.photos.flatMap((p) => p.tags || []))],
     storageBytes,
+  }
+}
+
+/**
+ * 统计页的按需版本：
+ * - Turso：全部用 SQL 聚合，不再把 photos 全表读进内存；
+ * - 本地 JSON：格式限制仍然要读文件，但只在打开统计页时发生。
+ */
+export async function statsAsync() {
+  if (getDriver() !== 'turso') {
+    await ensureAllCollections()
+    const db = getDb()
+    return {
+      ...stats(),
+      recentPhotos: listPhotos({ includeHidden: true }).slice(0, 8),
+      albumSummary: listAlbums().map((album) => ({
+        id: album.id,
+        title: album.title,
+        count: album.photoIds.length,
+        coverPhotoId: album.coverPhotoId,
+      })),
+      cameras: [...new Set(listPhotos({ includeHidden: true }).map((p) => p.exif?.Model).filter(Boolean))],
+    }
+  }
+
+  const [aggRows, trashRows, albumRows, recentRows, tagRows, cameraRows] = await Promise.all([
+    queryRows(
+      `SELECT
+         COUNT(*) AS n,
+         SUM(CASE WHEN COALESCE(json_extract(data,'$.hidden'),0)=1 THEN 1 ELSE 0 END) AS hidden,
+         SUM(COALESCE(json_extract(data,'$.fileSize'),0)) AS bytes
+       FROM records WHERE collection='photos'`,
+    ),
+    queryRows("SELECT COUNT(*) AS n FROM records WHERE collection='trash'"),
+    queryRows("SELECT data FROM records WHERE collection='albums' ORDER BY position"),
+    queryRows(
+      `SELECT data FROM records WHERE collection='photos'
+       ORDER BY ${PHOTO_SORT} LIMIT 8`,
+    ),
+    queryRows(
+      `SELECT DISTINCT CAST(value AS TEXT) AS tag
+       FROM records, json_each(COALESCE(json_extract(records.data,'$.tags'),'[]'))
+       WHERE records.collection='photos' AND value IS NOT NULL AND value <> ''
+       ORDER BY tag LIMIT 200`,
+    ),
+    queryRows(
+      `SELECT DISTINCT json_extract(data,'$.exif.Model') AS model
+       FROM records WHERE collection='photos'
+         AND json_extract(data,'$.exif.Model') IS NOT NULL
+       LIMIT 100`,
+    ),
+  ])
+
+  const agg = aggRows?.[0] || {}
+  const albums = (albumRows || [])
+    .map((row) => {
+      try {
+        return JSON.parse(String(row.data))
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+
+  return {
+    photos: Number(agg.n) || 0,
+    albums: albums.length,
+    hidden: Number(agg.hidden) || 0,
+    trash: Number(trashRows?.[0]?.n) || 0,
+    tags: (tagRows || []).map((row) => String(row.tag)),
+    storageBytes: Number(agg.bytes) || 0,
+    recentPhotos: parsePhotoRows(recentRows),
+    albumSummary: albums.map((album) => ({
+      id: album.id,
+      title: album.title,
+      count: (album.photoIds || []).length,
+      coverPhotoId: album.coverPhotoId,
+    })),
+    cameras: (cameraRows || []).map((row) => String(row.model)),
   }
 }

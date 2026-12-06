@@ -9,6 +9,7 @@ import { api } from '../lib/api'
 import { useToast } from '../context/ToastContext'
 import { useSettings } from '../context/SettingsContext'
 import { useLocale } from '../context/LocaleContext'
+import AdminPageHeader from './AdminPageHeader'
 
 // 每个分组：ns 命名空间 + 图标 + 标题/说明文案 + 字段。
 // 字段上的 wide 表示在栅格里横跨两列，textarea 走多行输入。
@@ -257,7 +258,16 @@ export default function AdminSettings() {
     }
   }
 
-  if (!values) return <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+  if (!values) {
+    return (
+      <div>
+        <AdminPageHeader title={t('admin.settings')} description={t('admin.settingsHint')} />
+        <div className="p-4 sm:p-6">
+          <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+        </div>
+      </div>
+    )
+  }
 
   const renderField = (group, field, groupValues) => {
     const raw = groupValues?.[field.key]
@@ -350,22 +360,23 @@ export default function AdminSettings() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 pb-2">
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <div className="space-y-5">
-          {renderGroup('app')}
-          {renderGroup('analytics', { gridClass: 'grid gap-4' })}
-        </div>
-        <div className="space-y-5">
-          {renderGroup('map', { gridClass: 'grid gap-4' })}
-          {renderGroup('privacy', { gridClass: 'grid gap-4' })}
-          {renderGroup('system', { gridClass: 'grid gap-3' })}
+    <div>
+      <AdminPageHeader title={t('admin.settings')} description={t('admin.settingsHint')} />
+      <div className="p-4 sm:p-6">
+        <div className="mx-auto max-w-5xl pb-2">
+          <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+            <div className="space-y-5">
+              {renderGroup('app')}
+              {renderGroup('analytics', { gridClass: 'grid gap-4' })}
+            </div>
+            <div className="space-y-5">
+              {renderGroup('map', { gridClass: 'grid gap-4' })}
+              {renderGroup('privacy', { gridClass: 'grid gap-4' })}
+              {renderGroup('system', { gridClass: 'grid gap-3' })}
+            </div>
+          </div>
         </div>
       </div>
-
-      <p className="px-1 text-xs text-neutral-400 dark:text-neutral-500">
-        {t('admin.settingsHint')}
-      </p>
     </div>
   )
 }

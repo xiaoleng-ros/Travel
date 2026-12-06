@@ -1,5 +1,4 @@
-﻿import { useEffect } from 'react'
-import { Link } from 'react-router'
+﻿import { Link } from 'react-router'
 import IconClock from '@tabler/icons-react/dist/esm/icons/IconClock.mjs'
 import BackPill from '../components/BackPill'
 import { useGalleryData } from '../context/GalleryDataContext'
@@ -23,10 +22,9 @@ function sampleColumns(photos, count = 3) {
   })
 }
 
-function AlbumCard({ album, photos }) {
-  const albumPhotos = (album.photoIds || [])
-    .map((id) => photos.find((photo) => photo.id === id))
-    .filter(Boolean)
+function AlbumCard({ album }) {
+  // 后端只返回每个相册前 3 张封面，不再依赖整站 photos，避免相册页加载全量照片。
+  const albumPhotos = Array.isArray(album.covers) ? album.covers : []
   const cover = albumPhotos.find((photo) => photo.id === album.coverPhotoId) || albumPhotos[0]
   if (!cover) return null
   const stack = [albumPhotos[1] || cover, albumPhotos[2] || cover, cover]
@@ -76,14 +74,10 @@ function AlbumCard({ album, photos }) {
 }
 
 export default function AlbumsPage() {
-  const { albums, photos, loading, loadAll } = useGalleryData()
+  const { albums, photos, loading } = useGalleryData()
   const { t } = useLocale()
 
-  // 相册卡片要按 photoIds 找照片，只加载了首页照片时会缺图，所以这里补齐全量。
-  useEffect(() => {
-    loadAll()
-  }, [loadAll])
-
+  // 顶部瀑布背景用首屏照片即可；相册封面由 /api/albums 的 covers 提供。
   const columns = sampleColumns(photos, 3)
 
   return (
@@ -135,7 +129,7 @@ export default function AlbumsPage() {
           ) : (
             <div className="grid grid-cols-1 gap-x-6 gap-y-16 sm:grid-cols-2 lg:grid-cols-3">
               {albums.map((album) => (
-                <AlbumCard key={album.id} album={album} photos={photos} />
+                <AlbumCard key={album.id} album={album} />
               ))}
             </div>
           )}

@@ -15,7 +15,9 @@ import crypto from 'node:crypto'
 import { imageSizeFromBuffer } from './image-size.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-export const UPLOAD_DIR = path.join(ROOT, 'public', 'uploads')
+export const UPLOAD_DIR = process.env.MEMORA_UPLOAD_DIR
+  ? path.resolve(process.env.MEMORA_UPLOAD_DIR)
+  : path.join(ROOT, 'public', 'uploads')
 export const UPLOAD_THUMB_DIR = path.join(UPLOAD_DIR, 'thumbs')
 
 const THUMB_WIDTH = Number(process.env.QINIU_THUMB_WIDTH || 640)
@@ -36,7 +38,26 @@ export function isQiniuConfigured() {
   return Boolean(cfg.accessKey && cfg.secretKey && cfg.bucket && cfg.domain)
 }
 
+// 通用存储适配器注册表：内置 local / qiniu，后续接 S3、R2 时只需实现同样接口并注册。
+// 接口约定（全部返回 Promise）：
+//   kind            驱动名
+//   saveOriginal    保存原图（本地）
+//   createUploadTarget / probe / createThumbnail  直传与异步处理（对象存储）
+//   remove(photo)   删除原图 + 缩略图
+const storageAdapters = new Map()
+
+export function registerStorageAdapter(name, adapter) {
+  if (!name || !adapter) throw new Error('存储适配器缺少名称或实现')
+  storageAdapters.set(name, { kind: name, ...adapter })
+}
+
+export function getStorageAdapter() {
+  return storageAdapters.get(storageKind()) || null
+}
+
 export function storageKind() {
+  const requested = (process.env.STORAGE_DRIVER || '').trim()
+  if (requested && storageAdapters.has(requested)) return requested
   return isQiniuConfigured() ? 'qiniu' : 'local'
 }
 
@@ -275,32 +296,68 @@ export async function refreshQiniuUrls(urls) {
 // ---------------------------------------------------------------------------
 // 本地驱动（开发用）
 // ---------------------------------------------------------------------------
-export async function saveLocalImage({ buffer, id, originalName }) {
+const HEIC_EXT = new Set(['.heic', '.heif'])
+
+/**
+ * 只保存原图并读取宽高，不做缩略图。
+ * - HEIC/HEIF：浏览器普遍不能直接显示，先用 sharp 转成 JPEG，再作为“原图”保存。
+ * - 其他格式：原样落盘。
+ * 缩略图交给 media-queue 在响应之后异步生成，避免上传请求被 60s 超时卡住。
+ */
+export async function saveLocalOriginal({ buffer, id, originalName }) {
   const sharp = (await import('sharp')).default
-  const ext = (path.extname(originalName) || '.jpg').toLowerCase()
+  const rawExt = (path.extname(originalName) || '.jpg').toLowerCase()
+  const ext = HEIC_EXT.has(rawExt) ? '.jpg' : rawExt
   const fileName = safeKeyName(id, ext)
-  const thumbName = `${id}.webp`
+  const originalPath = path.join(UPLOAD_DIR, fileName)
 
   fs.mkdirSync(UPLOAD_DIR, { recursive: true })
   fs.mkdirSync(UPLOAD_THUMB_DIR, { recursive: true })
-  const originalPath = path.join(UPLOAD_DIR, fileName)
-  fs.writeFileSync(originalPath, buffer)
 
-  const metadata = await sharp(originalPath).metadata()
-  await sharp(originalPath)
-    .rotate()
-    .resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
-    .webp({ quality: 80 })
-    .toFile(path.join(UPLOAD_THUMB_DIR, thumbName))
+  if (HEIC_EXT.has(rawExt)) {
+    await sharp(buffer)
+      .rotate()
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toFile(originalPath)
+  } else {
+    await fs.promises.writeFile(originalPath, buffer)
+  }
+
+  let metadata = {}
+  try {
+    metadata = await sharp(originalPath).metadata()
+  } catch (err) {
+    console.warn('[storage] 读取图片元数据失败:', err.message)
+  }
 
   return {
     storageKey: `uploads/${fileName}`,
-    thumbnailKey: `uploads/thumbs/${thumbName}`,
+    thumbnailKey: '',
     originalUrl: `/uploads/${fileName}`,
-    thumbnailUrl: `/uploads/thumbs/${thumbName}`,
+    // 缩略图生成前先回退原图，前端不会出现破图
+    thumbnailUrl: `/uploads/${fileName}`,
     width: metadata.width || null,
     height: metadata.height || null,
-    fileSize: buffer.length,
+    fileSize: fs.existsSync(originalPath) ? fs.statSync(originalPath).size : buffer.length,
+    originalPath,
+    thumbPath: path.join(UPLOAD_THUMB_DIR, `${id}.webp`),
+    thumbKey: `uploads/thumbs/${id}.webp`,
+  }
+}
+
+/** 兼容旧调用：保存原图并立即生成缩略图（测试/脚本可用）。 */
+export async function saveLocalImage({ buffer, id, originalName }) {
+  const stored = await saveLocalOriginal({ buffer, id, originalName })
+  const sharp = (await import('sharp')).default
+  await sharp(stored.originalPath)
+    .rotate()
+    .resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 80 })
+    .toFile(stored.thumbPath)
+  return {
+    ...stored,
+    thumbnailKey: stored.thumbKey,
+    thumbnailUrl: `/${stored.thumbKey}`,
   }
 }
 
@@ -324,18 +381,9 @@ export function makeObjectKey(id, originalName) {
 }
 
 export async function removeStoredImage(photo) {
-  if (storageKind() === 'qiniu') {
-    const urls = []
-    for (const key of [photo.storageKey, photo.thumbnailKey]) {
-      if (typeof key === 'string' && key && !key.startsWith('uploads/')) {
-        await deleteQiniuObject(key)
-        urls.push(publicUrlFor(key))
-      }
-    }
-    // 刷新 CDN，否则旧图会在缓存里留一年
-    await refreshQiniuUrls(urls)
-    return
-  }
+  const adapter = getStorageAdapter()
+  if (adapter?.remove) return adapter.remove(photo)
+  // 兜底：没有注册适配器时按本地文件处理
   deleteLocalImage(photo.storageKey, photo.thumbnailKey)
 }
 
@@ -401,3 +449,35 @@ export async function removeStoredAvatar(url) {
 export function contentHash(buffer) {
   return crypto.createHash('sha1').update(buffer).digest('hex')
 }
+
+// ---------------------------------------------------------------------------
+// 内置驱动注册
+// ---------------------------------------------------------------------------
+registerStorageAdapter('local', {
+  kind: 'local',
+  saveOriginal: saveLocalOriginal,
+  saveImage: saveLocalImage,
+  remove(photo) {
+    deleteLocalImage(photo.storageKey, photo.thumbnailKey)
+  },
+})
+
+registerStorageAdapter('qiniu', {
+  kind: 'qiniu',
+  makeObjectKey,
+  createUploadTarget: createQiniuUploadTarget,
+  probe: probeQiniuImage,
+  createThumbnail: generateQiniuThumbnail,
+  publicUrl: publicUrlFor,
+  remove: async (photo) => {
+    const urls = []
+    for (const key of [photo.storageKey, photo.thumbnailKey]) {
+      if (typeof key === 'string' && key && !key.startsWith('uploads/')) {
+        await deleteQiniuObject(key)
+        urls.push(publicUrlFor(key))
+      }
+    }
+    // 刷新 CDN，否则旧图会在缓存里留一年
+    await refreshQiniuUrls(urls)
+  },
+})

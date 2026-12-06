@@ -9,6 +9,7 @@ import { api } from '../lib/api'
 import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { useLocale } from '../context/LocaleContext'
+import AdminPageHeader from './AdminPageHeader'
 import { thumbnailFor } from '../lib/format'
 
 function AlbumDialog({ album, photos, onClose, onSaved }) {
@@ -216,15 +217,25 @@ export default function AdminAlbums() {
   const [editing, setEditing] = useState(undefined)
 
   const load = () => {
-    Promise.all([api.get('/api/admin/albums'), api.get('/api/photos')])
-      .then(([albumList, photoList]) => {
-        setAlbums(albumList)
-        setPhotos(photoList)
-      })
+    // 相册列表带 covers，不再同时拉整站照片。
+    api
+      .get('/api/admin/albums')
+      .then((albumList) => setAlbums(albumList))
       .catch((err) => push(err.message, 'error'))
   }
 
   useEffect(load, [])
+
+  // 只有真正打开「编辑相册」时才取照片选择器需要的数据。
+  const openDialog = async (album) => {
+    try {
+      const photoList = await api.get('/api/photos')
+      setPhotos(Array.isArray(photoList) ? photoList : [])
+      setEditing(album)
+    } catch (err) {
+      push(err.message, 'error')
+    }
+  }
 
   const remove = async (album) => {
     const ok = await confirm({
@@ -243,20 +254,32 @@ export default function AdminAlbums() {
     }
   }
 
-  if (!albums) return <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+  if (!albums) {
+    return (
+      <div>
+        <AdminPageHeader title={t('admin.albums')} />
+        <div className="p-4 sm:p-6">
+          <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div className="space-y-4">
-      <div className="flex justify-end">
-        <button type="button" onClick={() => setEditing(null)} className="btn btn-primary">
+    <div>
+      <AdminPageHeader title={t('admin.albums')}>
+        <button type="button" onClick={() => openDialog(null)} className="btn btn-primary">
           <IconPlus size={16} />
           {t('admin.newAlbum')}
         </button>
-      </div>
+      </AdminPageHeader>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {albums.map((album) => {
-          const coverPhoto = photos.find((p) => p.id === album.coverPhotoId || (p.albumIds || []).includes(album.id))
+      <div className="mx-auto w-full max-w-[1500px] p-4 sm:p-6">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {albums.map((album) => {
+          const covers = album.covers || []
+          const coverPhoto =
+            covers.find((p) => p.id === album.coverPhotoId) || covers[0] || null
           return (
             <div key={album.id} className="card overflow-hidden p-0">
               <div className="relative h-40 bg-neutral-100 dark:bg-neutral-800">
@@ -282,7 +305,7 @@ export default function AdminAlbums() {
                 <div className="mt-3 flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditing(album)}
+                    onClick={() => openDialog(album)}
                     className="btn btn-soft flex-1 justify-center"
                   >
                     <IconPencil size={15} />
@@ -300,12 +323,13 @@ export default function AdminAlbums() {
               </div>
             </div>
           )
-        })}
-      </div>
+          })}
+        </div>
 
-      {!albums.length && (
-        <p className="py-16 text-center text-sm text-neutral-400">{t('admin.noAlbums')}</p>
-      )}
+        {!albums.length && (
+          <p className="py-16 text-center text-sm text-neutral-400">{t('admin.noAlbums')}</p>
+        )}
+      </div>
 
       {editing !== undefined && (
         <AlbumDialog

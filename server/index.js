@@ -18,41 +18,51 @@ import {
 } from './geocode.js'
 import {
   addPhoto,
+  countPhotos,
+  ensureAllCollections,
+  ensureCollections,
   findAlbum,
+  findAlbumAsync,
   findPhoto,
+  findPhotoAsync,
   getDb,
+  getDbStatus,
   getDriver,
   initStore,
-  listAlbums,
+  isReadOnly,
+  listAlbumPhotos,
+  listAlbumsWithCovers,
+  listGeoPhotos,
   listPhotos,
+  listPhotosPage,
   moveToTrash,
   newPhotoId,
   publicSettings,
   purgePhoto,
+  reactionsForPhoto,
   restorePhoto,
   saveDb,
   saveSettings,
-  stats,
+  statsAsync,
   updatePhoto,
 } from './store.js'
 import {
   UPLOAD_DIR,
   contentHash,
   createQiniuUploadTarget,
-  generateQiniuThumbnail,
   avatarKeyPrefix,
+  getStorageAdapter,
   isQiniuConfigured,
   makeAvatarKey,
   makeObjectKey,
-  probeQiniuImage,
   publicUrlFor,
   removeStoredAvatar,
   removeStoredImage,
   saveLocalAvatar,
-  saveLocalImage,
   statQiniuObject,
   storageKind,
 } from './storage.js'
+import { enqueueThumbnail, mediaQueueStatus } from './media-queue.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PORT = Number(process.env.PORT || 3001)
@@ -119,9 +129,22 @@ export function ready() {
   return readyPromise
 }
 
-app.use(async (_req, _res, next) => {
+app.use(async (req, res, next) => {
   try {
     await ready()
+    // Turso 连接失败时进入只读降级：允许浏览和登录，拒绝所有会写数据的请求，
+    // 避免一边读远端失败、一边把数据写进本地 db.json 造成双写分叉。
+    const readOnlyAllowed = ['/api/login', '/api/logout']
+    if (
+      isReadOnly() &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      !readOnlyAllowed.includes(req.path)
+    ) {
+      return res.status(503).json({
+        message: '数据库处于只读降级模式（Turso 连接失败），暂时无法修改数据。',
+        readOnly: true,
+      })
+    }
     next()
   } catch (err) {
     next(err)
@@ -177,6 +200,26 @@ function attachUser(req, _res, next) {
   next()
 }
 app.use(attachUser)
+
+// 管理端会用到照片/相册/回收站/表态的完整视图：只对已登录的 /api/admin 请求
+// 做一次全量加载，公共访客和普通个人资料接口不会触发。
+const LIGHT_ADMIN_GETS = new Set([
+  '/api/admin/stats',
+  '/api/admin/albums',
+  '/api/admin/upload/mode',
+])
+
+app.use('/api/admin', async (req, _res, next) => {
+  if (!req.user) return next()
+  // 统计、相册列表、上传模式都已经改成按需查询，不需要把照片全量载入内存。
+  if (req.method === 'GET' && LIGHT_ADMIN_GETS.has(req.path)) return next()
+  try {
+    await ensureAllCollections()
+    next()
+  } catch (err) {
+    next(err)
+  }
+})
 
 function requireAuth(req, res, next) {
   if (!req.user) return res.status(401).json({ message: '请先登录。' })
@@ -302,6 +345,7 @@ function publicAlbum(album) {
     createdAt: album.createdAt,
     updatedAt: album.updatedAt,
     photoIds: album.photoIds,
+    covers: Array.isArray(album.covers) ? album.covers.map(publicPhoto) : [],
   }
 }
 
@@ -538,9 +582,16 @@ app.post('/api/change-password', requireAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 // Public gallery data
 // ---------------------------------------------------------------------------
-app.get('/api/health', (_req, res) =>
-  res.json({ status: 'ok', db: getDriver(), storage: storageKind() }),
-)
+app.get('/api/health', (_req, res) => {
+  const dbStatus = getDbStatus()
+  res.json({
+    status: dbStatus.readOnly ? 'degraded' : 'ok',
+    db: getDriver(),
+    dbStatus,
+    storage: storageKind(),
+    media: mediaQueueStatus(),
+  })
+})
 
 // 地图页要加载高德 JS API，key 必须下发给浏览器（高德本身靠前端的域名白名单约束）。
 // 2021-12-02 之后申请的高德 Key 还需要 securityJsCode，必须在加载脚本前挂到
@@ -615,75 +666,148 @@ app.get('/api/map/tile', async (req, res) => {
   }
 })
 
-app.get('/api/photos/visible', (_req, res) => {
-  res.json(listPhotos().map(publicPhoto))
-})
-
-app.get('/api/photos', (req, res) => {
-  const all = listPhotos({ includeHidden: Boolean(req.user) })
-  // 支持分页：不传 limit 时保持老行为（一次返回全部），传了就切片，
-  // 并用 X-Total-Count 告诉前端总数，方便边滚边加载。
-  const rawLimit = Number(req.query.limit)
-  const rawOffset = Number(req.query.offset)
-  const hasPaging = Number.isFinite(rawLimit) && rawLimit > 0
-  const limit = hasPaging ? Math.min(Math.floor(rawLimit), 200) : all.length
-  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
-  const page = hasPaging ? all.slice(offset, offset + limit) : all
-  res.set('X-Total-Count', String(all.length))
-  res.json(page.map(publicPhoto))
-})
-
-app.get('/api/photos/:id', (req, res) => {
-  const photo = findPhoto(req.params.id)
-  if (!photo || photo.hidden) return res.status(404).json({ message: '照片不存在。' })
-  res.json(publicPhoto(photo))
-})
-
-app.get('/api/albums', (_req, res) => {
-  res.json(listAlbums().map(publicAlbum))
-})
-
-app.get('/api/albums/:id', (req, res) => {
-  const album = findAlbum(req.params.id)
-  if (!album) return res.status(404).json({ message: '相册不存在。' })
-  res.json(publicAlbum(album))
-})
-
-app.get('/api/photos/:id/reactions', (req, res) => {
-  const rows = getDb().reactions.filter((r) => r.photoId === req.params.id)
-  const counts = {}
-  for (const row of rows) counts[row.type] = (counts[row.type] || 0) + 1
-  const mine = rows.find((r) => r.fingerprint === req.query.fingerprint)?.type || null
-  res.json({ counts, mine })
-})
-
-app.post('/api/photos/:id/reactions', reactionLimiter, (req, res) => {
-  const { type, fingerprint } = req.body || {}
-  const allowed = ['like', 'love', 'amazing', 'funny', 'wow', 'sad', 'fire', 'sparkle']
-  if (!allowed.includes(type) || typeof fingerprint !== 'string') {
-    return res.status(400).json({ message: '表态类型无效。' })
+app.get('/api/photos/visible', async (req, res, next) => {
+  try {
+    // 地图/地球页只需要可见照片；默认最多 5000 张，避免一次吐出几万条。
+    const limit = Math.min(Number(req.query.limit) || 5000, 5000)
+    const offset = Math.max(Number(req.query.offset) || 0, 0)
+    const list = await listPhotosPage({ limit, offset, includeHidden: false })
+    const total = await countPhotos({ includeHidden: false })
+    res.set('X-Total-Count', String(total))
+    res.json(list.map(publicPhoto))
+  } catch (err) {
+    next(err)
   }
-  const db = getDb()
-  const index = db.reactions.findIndex(
-    (r) => r.photoId === req.params.id && r.fingerprint === fingerprint,
-  )
-  if (index >= 0) {
-    if (db.reactions[index].type === type) db.reactions.splice(index, 1)
-    else db.reactions[index].type = type
-  } else {
-    db.reactions.push({
-      photoId: req.params.id,
-      type,
-      fingerprint,
-      createdAt: new Date().toISOString(),
+})
+
+app.get('/api/photos', async (req, res, next) => {
+  try {
+    const includeHidden = Boolean(req.user)
+    const rawLimit = Number(req.query.limit)
+    const rawOffset = Number(req.query.offset)
+    const hasPaging = Number.isFinite(rawLimit) && rawLimit > 0
+
+    // 登录后台为了管理方便仍然允许不带 limit 取全量；公共访客默认强制一页，
+    // 防止有人直接请求 /api/photos 把整库拖走。
+    if (!hasPaging && req.user) {
+      await ensureAllCollections()
+      const all = listPhotos({ includeHidden })
+      res.set('X-Total-Count', String(all.length))
+      return res.json(all.map(publicPhoto))
+    }
+
+    const limit = hasPaging ? Math.min(Math.floor(rawLimit), 200) : 200
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
+    const query = String(req.query.q || '').trim()
+    const [page, total] = await Promise.all([
+      listPhotosPage({ limit, offset, includeHidden, query }),
+      countPhotos({ includeHidden, query }),
+    ])
+    res.set('X-Total-Count', String(total))
+    res.json(page.map(publicPhoto))
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.get('/api/photos/geotagged', async (req, res, next) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 5000, 5000)
+    const list = await listGeoPhotos({ limit })
+    res.set('X-Total-Count', String(list.length))
+    res.json(list.map(publicPhoto))
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.get('/api/photos/:id', async (req, res, next) => {
+  try {
+    const photo = await findPhotoAsync(req.params.id)
+    if (!photo || photo.hidden) return res.status(404).json({ message: '照片不存在。' })
+    res.json(publicPhoto(photo))
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.get('/api/albums', async (_req, res, next) => {
+  try {
+    const albums = await listAlbumsWithCovers()
+    res.json(albums.map(publicAlbum))
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.get('/api/albums/:id/photos', async (req, res, next) => {
+  try {
+    const result = await listAlbumPhotos(req.params.id)
+    if (!result) return res.status(404).json({ message: '相册不存在。' })
+    res.json({
+      album: publicAlbum(result.album),
+      photos: result.photos.map(publicPhoto),
     })
+  } catch (err) {
+    next(err)
   }
-  saveDb()
-  const rows = db.reactions.filter((r) => r.photoId === req.params.id)
-  const counts = {}
-  for (const row of rows) counts[row.type] = (counts[row.type] || 0) + 1
-  const mine = rows.find((r) => r.fingerprint === fingerprint)?.type || null
-  res.json({ counts, mine })
+})
+
+app.get('/api/albums/:id', async (req, res, next) => {
+  try {
+    const album = await findAlbumAsync(req.params.id)
+    if (!album) return res.status(404).json({ message: '相册不存在。' })
+    res.json(publicAlbum(album))
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.get('/api/photos/:id/reactions', async (req, res, next) => {
+  try {
+    const rows = await reactionsForPhoto(req.params.id)
+    const counts = {}
+    for (const row of rows) counts[row.type] = (counts[row.type] || 0) + 1
+    const mine = rows.find((r) => r.fingerprint === req.query.fingerprint)?.type || null
+    res.json({ counts, mine })
+  } catch (err) {
+    next(err)
+  }
+})
+
+app.post('/api/photos/:id/reactions', reactionLimiter, async (req, res, next) => {
+  try {
+    const { type, fingerprint } = req.body || {}
+    const allowed = ['like', 'love', 'amazing', 'funny', 'wow', 'sad', 'fire', 'sparkle']
+    if (!allowed.includes(type) || typeof fingerprint !== 'string') {
+      return res.status(400).json({ message: '表态类型无效。' })
+    }
+    // 表态只依赖 reactions 集合，不要为了一个点赞把整个照片库加载进内存。
+    await ensureCollections(['reactions'])
+    const db = getDb()
+    const index = db.reactions.findIndex(
+      (r) => r.photoId === req.params.id && r.fingerprint === fingerprint,
+    )
+    if (index >= 0) {
+      if (db.reactions[index].type === type) db.reactions.splice(index, 1)
+      else db.reactions[index].type = type
+    } else {
+      db.reactions.push({
+        photoId: req.params.id,
+        type,
+        fingerprint,
+        createdAt: new Date().toISOString(),
+      })
+    }
+    saveDb()
+    const rows = db.reactions.filter((r) => r.photoId === req.params.id)
+    const counts = {}
+    for (const row of rows) counts[row.type] = (counts[row.type] || 0) + 1
+    const mine = rows.find((r) => r.fingerprint === fingerprint)?.type || null
+    res.json({ counts, mine })
+  } catch (err) {
+    next(err)
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -713,28 +837,19 @@ app.post('/api/system/settings/batch', requireAdmin, (req, res) => {
 // ---------------------------------------------------------------------------
 // Admin
 // ---------------------------------------------------------------------------
-app.get('/api/admin/stats', requireAuth, (_req, res) => {
-  const info = stats()
-  const photos = listPhotos({ includeHidden: true })
-  const albums = listAlbums()
-  res.json({
-    ...info,
-    recentPhotos: photos.slice(0, 8).map(publicPhoto),
-    albumSummary: albums.map((a) => ({
-      id: a.id,
-      title: a.title,
-      count: a.photoIds.length,
-      coverPhotoId: a.coverPhotoId,
-    })),
-    recentTags: info.tags.slice(0, 14),
-    cameras: [
-      ...new Set(
-        photos
-          .map((p) => p.exif?.Model)
-          .filter(Boolean),
-      ),
-    ],
-  })
+app.get('/api/admin/stats', requireAuth, async (_req, res, next) => {
+  try {
+    // Turso 模式下统计全部走 SQL 聚合，不加载 photos 全表。
+    const info = await statsAsync()
+    res.json({
+      ...info,
+      recentPhotos: (info.recentPhotos || []).map(publicPhoto),
+      recentTags: (info.tags || []).slice(0, 14),
+      cameras: info.cameras || [],
+    })
+  } catch (err) {
+    next(err)
+  }
 })
 
 // 设置页里 system:upload.* / privacy:upload.* 的读取口。这两个分组以前只
@@ -1076,8 +1191,9 @@ app.get('/api/admin/upload/mode', requireAuth, (_req, res) => {
 })
 
 app.post('/api/admin/upload/token', requireAuth, async (req, res) => {
-  if (!isQiniuConfigured()) {
-    return res.status(400).json({ message: '七牛云尚未配置，无法使用直传。' })
+  const adapter = getStorageAdapter()
+  if (!adapter?.createUploadTarget) {
+    return res.status(400).json({ message: '当前存储驱动不支持浏览器直传。' })
   }
   const { filename = 'photo.jpg', mimeType = 'image/jpeg', size, fileSize } = req.body || {}
   if (!String(mimeType).startsWith('image/')) {
@@ -1096,8 +1212,10 @@ app.post('/api/admin/upload/token', requireAuth, async (req, res) => {
     return res.status(413).json({ message: uploadLimitMessage() })
   }
   const id = newPhotoId(String(filename))
-  const key = makeObjectKey(id, String(filename))
-  const target = await createQiniuUploadTarget({
+  const key = adapter.makeObjectKey
+    ? adapter.makeObjectKey(id, String(filename))
+    : makeObjectKey(id, String(filename))
+  const target = await adapter.createUploadTarget({
     key,
     mimeType: String(mimeType),
     fileSize: declaredSize,
@@ -1106,13 +1224,14 @@ app.post('/api/admin/upload/token', requireAuth, async (req, res) => {
 })
 
 app.post('/api/admin/upload/complete', requireAuth, async (req, res) => {
-  if (!isQiniuConfigured()) {
-    return res.status(400).json({ message: '七牛云尚未配置。' })
+  const adapter = getStorageAdapter()
+  if (!adapter?.probe) {
+    return res.status(400).json({ message: '当前存储驱动不支持直传完成回调。' })
   }
   const { id, key, filename = 'photo.jpg', albumId = null, lastModified = null } = req.body || {}
   if (!id || !key) return res.status(400).json({ message: '缺少文件标识。' })
 
-  const probe = await probeQiniuImage(String(key))
+  const probe = await adapter.probe(String(key))
   if (!probe.width || !probe.height) {
     return res
       .status(422)
@@ -1124,7 +1243,7 @@ app.post('/api/admin/upload/complete', requireAuth, async (req, res) => {
   let thumbnailUrl = probe.thumbnailUrl
   let thumbnailKey = probe.thumbnailKey
   try {
-    await generateQiniuThumbnail(String(key))
+    if (adapter.createThumbnail) await adapter.createThumbnail(String(key))
   } catch (err) {
     console.warn('[upload] 缩略图生成失败，回退原图:', err.message)
     thumbnailUrl = probe.publicUrl
@@ -1180,13 +1299,17 @@ app.post(
     })()
     const created = []
     const skipped = []
+    const adapter = getStorageAdapter()
+    if (!adapter?.saveOriginal) {
+      return res.status(400).json({ message: '当前存储驱动不支持服务端直传，请使用浏览器直传流程。' })
+    }
 
     for (const [index, file] of files.entries()) {
       const id = newPhotoId(file.originalname)
       const buffer = fs.readFileSync(file.path)
       let stored
       try {
-        stored = await saveLocalImage({ buffer, id, originalName: file.originalname })
+        stored = await adapter.saveOriginal({ buffer, id, originalName: file.originalname })
       } catch {
         try {
           fs.unlinkSync(file.path)
@@ -1220,6 +1343,13 @@ app.post(
         continue
       }
       created.push(publicPhoto(saved))
+      // 响应返回后再生成缩略图；HEIC 已在 saveLocalOriginal 里转成 JPEG。
+      enqueueThumbnail({
+        photoId: saved.id,
+        originalPath: stored.originalPath,
+        thumbPath: stored.thumbPath,
+        thumbKey: stored.thumbKey,
+      })
     }
 
     res.json({ success: true, photos: created, skipped })
@@ -1380,8 +1510,14 @@ app.post('/api/admin/photos/batch-purge', requireAuth, async (req, res) => {
 })
 
 // Albums
-app.get('/api/admin/albums', requireAuth, (_req, res) => {
-  res.json(listAlbums().map(publicAlbum))
+app.get('/api/admin/albums', requireAuth, async (_req, res, next) => {
+  try {
+    // 只取每个相册前 3 张封面，不再为了相册列表加载整站照片。
+    const albums = await listAlbumsWithCovers()
+    res.json(albums.map(publicAlbum))
+  } catch (err) {
+    next(err)
+  }
 })
 
 app.post('/api/admin/albums', requireAuth, (req, res) => {

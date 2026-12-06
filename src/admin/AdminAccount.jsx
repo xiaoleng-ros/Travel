@@ -10,6 +10,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { useLocale } from '../context/LocaleContext'
 import { useSettings } from '../context/SettingsContext'
+import AdminPageHeader from './AdminPageHeader'
 
 const AVATAR_LIMIT = 8 * 1024 * 1024
 
@@ -130,8 +131,10 @@ export default function AdminAccount() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
-      {/* 身份概览 */}
+    <div>
+      <AdminPageHeader title={t('admin.account')} />
+      <div className="mx-auto max-w-3xl space-y-5 p-4 sm:p-6">
+        {/* 身份概览 */}
       <section className="card overflow-hidden p-0">
         <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
           <div className="group relative shrink-0">
@@ -304,7 +307,8 @@ export default function AdminAccount() {
             {t('admin.changePassword')}
           </button>
         </div>
-      </section>
+        </section>
+      </div>
     </div>
   )
 }

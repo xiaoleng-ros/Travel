@@ -1,6 +1,10 @@
 node_modules
 dist
-data/db.json
+# 本地运行数据、种子数据和测试图片，禁止提交到 GitHub
+data/
+backups/
+public/uploads/
+public/seed-thumbs/
 .env
 .env.local
 *.log

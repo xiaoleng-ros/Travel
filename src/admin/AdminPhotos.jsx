@@ -1,5 +1,6 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useEffect, useRef, useState } from 'react'
 import IconCloudUpload from '@tabler/icons-react/dist/esm/icons/IconCloudUpload.mjs'
+import IconPhoto from '@tabler/icons-react/dist/esm/icons/IconPhoto.mjs'
 import IconPencil from '@tabler/icons-react/dist/esm/icons/IconPencil.mjs'
 import IconTrash from '@tabler/icons-react/dist/esm/icons/IconTrash.mjs'
 import IconEyeOff from '@tabler/icons-react/dist/esm/icons/IconEyeOff.mjs'
@@ -14,6 +15,7 @@ import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { useLocale } from '../context/LocaleContext'
 import { formatBytes, formatDate, formatDateTime, thumbnailFor } from '../lib/format'
+import AdminPageHeader from './AdminPageHeader'
 
 function EditDialog({ photo, albums, onClose, onSaved }) {
   const { push } = useToast()
@@ -327,6 +329,8 @@ function EditDialog({ photo, albums, onClose, onSaved }) {
   )
 }
 
+const PAGE_SIZE = 24
+
 export default function AdminPhotos() {
   const { push } = useToast()
   const confirm = useConfirm()
@@ -334,34 +338,70 @@ export default function AdminPhotos() {
   const [photos, setPhotos] = useState(null)
   const [albums, setAlbums] = useState([])
   const [search, setSearch] = useState('')
+  const [total, setTotal] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [selected, setSelected] = useState(new Set())
   const [editing, setEditing] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
   const fileRef = useRef(null)
+  const loadingRef = useRef(false)
+  const hasMore = (photos?.length || 0) < total
 
-  const load = () => {
-    Promise.all([api.get('/api/photos'), api.get('/api/admin/albums')])
-      .then(([photoList, albumList]) => {
-        setPhotos(photoList)
-        setAlbums(albumList)
+  /**
+   * 加载一页照片。
+   * @param {boolean} reset 是否从第一页重新加载（搜索/刷新时）
+   * @param {string} keyword 服务端搜索关键词
+   */
+  const load = async (reset = false, keyword = search) => {
+    if (loadingRef.current) return
+    loadingRef.current = true
+    setLoadingMore(true)
+    try {
+      const offset = reset ? 0 : photos?.length || 0
+      const params = new URLSearchParams({
+        limit: String(PAGE_SIZE),
+        offset: String(offset),
       })
-      .catch((err) => push(err.message, 'error'))
+      if (keyword.trim()) params.set('q', keyword.trim())
+      const result = await api.getPage(`/api/photos?${params.toString()}`)
+      const pageItems = Array.isArray(result.data) ? result.data : []
+      setPhotos((prev) => (reset ? pageItems : [...(prev || []), ...pageItems]))
+      setTotal(Number(result.total) || 0)
+    } catch (err) {
+      push(err.message, 'error')
+    } finally {
+      loadingRef.current = false
+      setLoadingMore(false)
+    }
   }
 
-  useEffect(load, [])
+  // 相册列表只在进入页面时取一次；照片走分页 + 服务端搜索。
+  useEffect(() => {
+    api
+      .get('/api/admin/albums')
+      .then((list) => setAlbums(Array.isArray(list) ? list : []))
+      .catch((err) => push(err.message, 'error'))
+  }, [push])
 
-  const filtered = useMemo(() => {
-    if (!photos) return []
-    const keyword = search.trim().toLowerCase()
-    if (!keyword) return photos
-    return photos.filter(
-      (p) =>
-        (p.title || '').toLowerCase().includes(keyword) ||
-        (p.id || '').toLowerCase().includes(keyword) ||
-        (p.tags || []).some((tag) => tag.toLowerCase().includes(keyword)),
-    )
-  }, [photos, search])
+  useEffect(() => {
+    const timer = setTimeout(() => load(true, search), 300)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search])
+
+  // 瀑布流式下滑加载：滚动接近底部时自动取下一页，不显示翻页按钮。
+  useEffect(() => {
+    if (!hasMore || loadingMore) return undefined
+    const onScroll = () => {
+      if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 600) {
+        load(false, search)
+      }
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasMore, loadingMore, photos, search])
 
   const toggleSelect = (id) =>
     setSelected((prev) => {
@@ -382,7 +422,7 @@ export default function AdminPhotos() {
       if (uploaded) push(t('admin.uploadedCount', { count: uploaded }))
       const skipped = result?.skipped?.length || 0
       if (skipped) push(t('admin.uploadSkipped', { count: skipped }), 'info')
-      load()
+      load(true, search)
     } catch (err) {
       push(err.message, 'error')
     } finally {
@@ -405,126 +445,160 @@ export default function AdminPhotos() {
       await api.post('/api/admin/photos/batch-delete', { ids: [...selected] })
       push(t('admin.movedMany', { count: selected.size }))
       setSelected(new Set())
-      load()
+      load(true, search)
     } catch (err) {
       push(err.message, 'error')
     }
   }
 
-  if (!photos) return <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+  if (!photos) {
+    return (
+      <div>
+        <AdminPageHeader title={t('admin.photos')} />
+        <div className="p-4 sm:p-6">
+          <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <IconSearch
-            size={15}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
-          />
-          <input
-            className="field w-56 pl-8"
-            placeholder={t('admin.searchPhotos')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <span className="text-xs text-neutral-400">
-          {t('album.photos', { count: filtered.length })}
-        </span>
-        <div className="ml-auto flex items-center gap-2">
-          {selected.size > 0 && (
-            <button type="button" onClick={batchDelete} className="btn btn-danger">
-              <IconTrash size={15} />
-              {t('admin.delete')} ({selected.size})
-            </button>
+    <div>
+      <AdminPageHeader title={t('admin.photos')}>
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          disabled={uploading}
+          className="btn btn-primary"
+        >
+          {uploading ? (
+            <IconLoader2 size={16} className="animate-spin" />
+          ) : (
+            <IconCloudUpload size={16} />
           )}
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            disabled={uploading}
-            className="btn btn-primary"
-          >
-            {uploading ? (
-              <IconLoader2 size={16} className="animate-spin" />
-            ) : (
-              <IconCloudUpload size={16} />
-            )}
-            {uploading
-              ? t('admin.uploadingProgress', { percent: progress })
-              : t('admin.upload')}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={handleUpload}
-          />
-        </div>
-      </div>
+          {uploading
+            ? t('admin.uploadingProgress', { percent: progress })
+            : t('admin.upload')}
+        </button>
+      </AdminPageHeader>
 
-      {uploading && (
-        <div className="h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-          <div
-            className="h-full rounded-full bg-neutral-800 transition-all dark:bg-white"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
-        {filtered.map((photo) => (
-          <div
-            key={photo.id}
-            className={`group relative aspect-square overflow-hidden rounded-lg bg-neutral-100 dark:bg-neutral-800 ${
-              selected.has(photo.id) ? 'ring-2 ring-blue-500' : ''
-            }`}
-          >
-            <img
-              src={thumbnailFor(photo)}
-              alt=""
-              loading="lazy"
-              className="size-full cursor-pointer object-cover transition group-hover:scale-105"
-              onClick={() => setEditing(photo)}
-            />
-            <label className="absolute left-1.5 top-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={selected.has(photo.id)}
-                onChange={() => toggleSelect(photo.id)}
-                className="size-4 accent-blue-600"
-              />
-            </label>
-            {photo.hidden && (
-              <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white">
-                <IconEyeOff size={12} />
+      <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-6">
+        <div className="dash-panel">
+          <div className="dash-panel-toolbar flex-wrap">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="dash-icon-box">
+                <IconPhoto size={16} />
               </span>
-            )}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-4 opacity-0 transition group-hover:opacity-100">
-              <span className="truncate text-[11px] text-white">{photo.title || photo.id}</span>
-              <button
-                type="button"
-                className="pointer-events-auto text-white"
-                onClick={() => setEditing(photo)}
-              >
-                <IconPencil size={14} />
-              </button>
+              <div className="min-w-0">
+                <p className="dash-card-title">{t('admin.photos')}</p>
+                <p className="text-xs text-neutral-400">
+                  {t('album.photos', { count: total })}
+                </p>
+              </div>
+            </div>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <IconSearch
+                  size={15}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
+                />
+                <input
+                  className="field w-56 pl-8"
+                  placeholder={t('admin.searchPhotos')}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              {selected.size > 0 && (
+                <button type="button" onClick={batchDelete} className="btn btn-danger">
+                  <IconTrash size={15} />
+                  {t('admin.delete')} ({selected.size})
+                </button>
+              )}
             </div>
           </div>
-        ))}
+
+          {uploading && (
+            <div className="h-1 overflow-hidden bg-neutral-200 dark:bg-neutral-800">
+              <div
+                className="h-full bg-pink-500 transition-all"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+          )}
+
+          <div className="p-3 sm:p-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+              {(photos || []).map((photo) => (
+                <div
+                  key={photo.id}
+                  className={`group relative aspect-square overflow-hidden rounded-lg bg-neutral-100 dark:bg-neutral-800 ${
+                    selected.has(photo.id) ? 'ring-2 ring-pink-500' : ''
+                  }`}
+                >
+                  <img
+                    src={thumbnailFor(photo)}
+                    alt=""
+                    loading="lazy"
+                    className="size-full cursor-pointer object-cover transition group-hover:scale-105"
+                    onClick={() => setEditing(photo)}
+                  />
+                  <label className="absolute left-1.5 top-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(photo.id)}
+                      onChange={() => toggleSelect(photo.id)}
+                      className="size-4"
+                    />
+                  </label>
+                  {photo.hidden && (
+                    <span className="absolute right-1.5 top-1.5 rounded bg-black/60 p-1 text-white">
+                      <IconEyeOff size={12} />
+                    </span>
+                  )}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-4 opacity-0 transition group-hover:opacity-100">
+                    <span className="truncate text-[11px] text-white">
+                      {photo.title || photo.id}
+                    </span>
+                    <button
+                      type="button"
+                      className="pointer-events-auto text-white"
+                      onClick={() => setEditing(photo)}
+                    >
+                      <IconPencil size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {photos && !photos.length && (
+              <p className="py-16 text-center text-sm text-neutral-400">{t('admin.noPhotos')}</p>
+            )}
+
+            {loadingMore && (
+              <p className="py-3 text-center text-xs text-neutral-400">{t('admin.loading')}</p>
+            )}
+          </div>
+        </div>
       </div>
 
-      {!filtered.length && (
-        <p className="py-16 text-center text-sm text-neutral-400">{t('admin.noPhotos')}</p>
-      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={handleUpload}
+      />
 
       {editing && (
         <EditDialog
           photo={photos.find((p) => p.id === editing.id) || editing}
           albums={albums}
           onClose={() => setEditing(null)}
-          onSaved={load}
+          onSaved={() => load(true, search)}
         />
       )}
     </div>

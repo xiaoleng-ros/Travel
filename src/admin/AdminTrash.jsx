@@ -9,6 +9,7 @@ import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
 import { useLocale } from '../context/LocaleContext'
 import { formatBytes, formatDateTime, thumbnailFor } from '../lib/format'
+import AdminPageHeader from './AdminPageHeader'
 
 export default function AdminTrash() {
   const { push } = useToast()
@@ -127,12 +128,22 @@ export default function AdminTrash() {
 
   if (!items) return <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
 
+  if (!items) {
+    return (
+      <div>
+        <AdminPageHeader title={t('admin.trash')} />
+        <div className="p-4 sm:p-6">
+          <p className="text-sm text-neutral-500">{t('admin.loading')}</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-neutral-400">{t('admin.trashCount', { count: items.length })}</p>
+    <div>
+      <AdminPageHeader title={t('admin.trash')}>
         {items.length > 0 && (
-          <div className="ml-auto flex items-center gap-2">
+          <>
             <button
               type="button"
               onClick={toggleSelectAll}
@@ -168,79 +179,90 @@ export default function AdminTrash() {
                 </button>
               </>
             )}
-          </div>
+          </>
         )}
-      </div>
+      </AdminPageHeader>
 
-      <div className="space-y-2">
-        {items.map((photo) => {
-          const checked = selected.has(photo.id)
-          const rowBusy = busy === photo.id
-          return (
-            <div
-              key={photo.id}
-              className={`card flex items-center gap-3 p-3 transition-colors ${
-                checked ? 'ring-1 ring-blue-500/60' : ''
-              }`}
-            >
-              <label className="flex shrink-0 cursor-pointer items-center">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => toggleSelect(photo.id)}
-                  disabled={batchBusy}
-                  aria-label={t('admin.selectPhoto', { title: photo.title || photo.id })}
-                  className="size-4 accent-blue-600"
-                />
-              </label>
-              <img
-                src={thumbnailFor(photo)}
-                alt=""
-                className="size-14 shrink-0 rounded-lg object-cover"
-                loading="lazy"
-                onClick={() => toggleSelect(photo.id)}
-              />
-              <div
-                className="min-w-0 flex-1 cursor-pointer select-none"
-                onClick={() => toggleSelect(photo.id)}
-              >
-                <p className="truncate text-sm font-medium text-neutral-800 dark:text-neutral-100">
-                  {photo.title || photo.id}
-                </p>
-                <p className="text-xs text-neutral-400">
-                  {formatBytes(photo.fileSize)} ·{' '}
-                  {t('admin.deletedAt', { time: formatDateTime(photo.deletedAt) })}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => restore(photo)}
-                disabled={rowBusy || batchBusy}
-                className="btn btn-soft"
-              >
-                {rowBusy ? (
-                  <IconLoader2 size={15} className="animate-spin" />
-                ) : (
-                  <IconRestore size={15} />
-                )}
-                {t('admin.restore')}
-              </button>
-              <button
-                type="button"
-                onClick={() => purge(photo)}
-                disabled={rowBusy || batchBusy}
-                className="btn btn-danger"
-              >
-                <IconTrashX size={15} />
-                {t('admin.deleteForever')}
-              </button>
-            </div>
-          )
-        })}
+      <div className="mx-auto w-full max-w-[1200px] p-4 sm:p-6">
+        <div className="dash-panel">
+          <div className="dash-panel-toolbar">
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              {t('admin.trashCount', { count: items.length })}
+            </p>
+          </div>
+
+          <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
+            {items.map((photo) => {
+              const checked = selected.has(photo.id)
+              const rowBusy = busy === photo.id
+              return (
+                <div
+                  key={photo.id}
+                  className={`flex items-center gap-3 p-3 transition-colors ${
+                    checked ? 'bg-pink-50/70 dark:bg-pink-500/10' : ''
+                  }`}
+                >
+                  <label className="flex shrink-0 cursor-pointer items-center">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSelect(photo.id)}
+                      disabled={batchBusy}
+                      aria-label={t('admin.selectPhoto', { title: photo.title || photo.id })}
+                      className="size-4"
+                    />
+                  </label>
+                  <img
+                    src={thumbnailFor(photo)}
+                    alt=""
+                    className="size-14 shrink-0 rounded-lg object-cover"
+                    loading="lazy"
+                    onClick={() => toggleSelect(photo.id)}
+                  />
+                  <div
+                    className="min-w-0 flex-1 cursor-pointer select-none"
+                    onClick={() => toggleSelect(photo.id)}
+                  >
+                    <p className="truncate text-sm font-medium text-neutral-800 dark:text-neutral-100">
+                      {photo.title || photo.id}
+                    </p>
+                    <p className="text-xs text-neutral-400">
+                      {formatBytes(photo.fileSize)} ·{' '}
+                      {t('admin.deletedAt', { time: formatDateTime(photo.deletedAt) })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => restore(photo)}
+                    disabled={rowBusy || batchBusy}
+                    className="btn btn-soft"
+                  >
+                    {rowBusy ? (
+                      <IconLoader2 size={15} className="animate-spin" />
+                    ) : (
+                      <IconRestore size={15} />
+                    )}
+                    {t('admin.restore')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => purge(photo)}
+                    disabled={rowBusy || batchBusy}
+                    className="btn btn-danger"
+                  >
+                    <IconTrashX size={15} />
+                    {t('admin.deleteForever')}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+
+          {!items.length && (
+            <p className="py-16 text-center text-sm text-neutral-400">{t('admin.trashEmpty')}</p>
+          )}
+        </div>
       </div>
-      {!items.length && (
-        <p className="py-16 text-center text-sm text-neutral-400">{t('admin.trashEmpty')}</p>
-      )}
     </div>
   )
 }

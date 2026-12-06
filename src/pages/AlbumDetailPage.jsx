@@ -6,18 +6,36 @@ import PhotoWall from '../components/PhotoWall'
 import PhotoViewer from '../components/PhotoViewer'
 import { useGalleryData } from '../context/GalleryDataContext'
 import { useLocale } from '../context/LocaleContext'
+import { api } from '../lib/api'
 import { fromNow, thumbnailFor } from '../lib/format'
 
 export default function AlbumDetailPage() {
   const { albumId } = useParams()
-  const { photos, albums, loading, loadAll } = useGalleryData()
+  const { albums } = useGalleryData()
   const { t } = useLocale()
   const [activePhoto, setActivePhoto] = useState(null)
+  const [photos, setPhotos] = useState([])
+  const [loading, setLoading] = useState(true)
 
-  // 相册详情要展示相册里的所有照片，首页分页只加载了一部分，这里补齐全量。
+  // 只请求当前相册的照片，不再为了一个相册把整站照片加载进来。
   useEffect(() => {
-    loadAll()
-  }, [loadAll])
+    let cancelled = false
+    setLoading(true)
+    api
+      .get(`/api/albums/${encodeURIComponent(albumId)}/photos`)
+      .then((result) => {
+        if (!cancelled) setPhotos(Array.isArray(result?.photos) ? result.photos : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPhotos([])
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [albumId])
 
   const album = albums.find((item) => String(item.id) === String(albumId))
   const albumPhotos = useMemo(() => {

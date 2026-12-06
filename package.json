@@ -8,10 +8,13 @@
     "dev:api": "node --env-file-if-exists=.env server/index.js",
     "dev:web": "vite",
     "build": "vite build",
+    "postbuild": "node scripts/clean-dist-uploads.mjs",
     "start": "node --env-file-if-exists=.env server/index.js",
     "preview": "vite preview",
     "test": "node --test \"tests/*.test.js\"",
-    "migrate": "node --env-file-if-exists=.env scripts/migrate-to-turso.mjs"
+    "migrate": "node --env-file-if-exists=.env scripts/migrate-to-turso.mjs",
+    "backup": "node --env-file-if-exists=.env scripts/backup-db.mjs",
+    "restore": "node --env-file-if-exists=.env scripts/restore-db.mjs"
   },
   "dependencies": {
     "@fontsource/pacifico": "^5.2.5",

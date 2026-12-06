@@ -8,9 +8,9 @@ import IconMinus from '@tabler/icons-react/dist/esm/icons/IconMinus.mjs'
 import IconX from '@tabler/icons-react/dist/esm/icons/IconX.mjs'
 import BackPill from '../components/BackPill'
 import PhotoViewer from '../components/PhotoViewer'
-import { useGalleryData } from '../context/GalleryDataContext'
 import { useTheme } from '../context/ThemeContext'
 import { useLocale } from '../context/LocaleContext'
+import { api } from '../lib/api'
 import { maplibregl, createMapLibreStyle } from '../lib/maplibre'
 import { dayjs, formatExposure, formatFocalLength, thumbnailFor } from '../lib/format'
 
@@ -48,14 +48,25 @@ function annotationColor(photo, mode) {
 // 用 MapLibre GL + 高德免费栅格瓦片（无需 Key / 安全密钥 / 域名白名单）。
 // 瓦片为 GCJ-02，照片坐标也由服务端转成了 GCJ-02，直接对应。
 export default function GlobePage() {
-  const { photos, loadAll } = useGalleryData()
   const { mode } = useTheme()
   const { t } = useLocale()
+  const [photos, setPhotos] = useState([])
 
-  // 地球页要展示所有带坐标的照片，首页只加载了一页，这里补齐全量。
+  // 地球页只需要带坐标的照片：走专用接口按需查询，不加载整站照片。
   useEffect(() => {
-    loadAll()
-  }, [loadAll])
+    let cancelled = false
+    api
+      .get('/api/photos/geotagged?limit=5000')
+      .then((list) => {
+        if (!cancelled) setPhotos(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPhotos([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const containerRef = useRef(null)
   const mapRef = useRef(null)
   const markersRef = useRef([])

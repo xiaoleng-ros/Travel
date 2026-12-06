@@ -10,7 +10,6 @@
         "@libsql/linux-x64-gnu"
       ],
       "includeFiles": [
-        "public/seed-thumbs/**",
         "public/brand/**"
       ],
       "maxDuration": 60

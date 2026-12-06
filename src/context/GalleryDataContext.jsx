@@ -72,14 +72,27 @@ export function GalleryDataProvider({ children }) {
   }, [])
 
   // 拉全量。已经拉全过就直接返回，避免每次进相册页都重新请求。
+  // 这里按页循环拉取，不再请求“一次返回全部”的 /api/photos，
+  // 否则数万张照片会生成一个巨大的 JSON，首屏和移动端都会很吃力。
   const loadAll = useCallback(async () => {
     if (busyRef.current) return
     if (totalRef.current > 0 && loadedRef.current >= totalRef.current) return
     busyRef.current = true
     try {
-      const [photoList, albumList] = await Promise.all([api.get('/api/photos'), api.get('/api/albums')])
-      const list = Array.isArray(photoList) ? photoList : []
-      applyList(list, list.length)
+      const albumList = await api.get('/api/albums')
+      let offset = 0
+      let all = []
+      let total = Infinity
+      const pageSize = 200
+      while (offset < total && all.length < 50000) {
+        const page = await api.getPage(`/api/photos?limit=${pageSize}&offset=${offset}`)
+        const list = Array.isArray(page.data) ? page.data : []
+        if (!list.length) break
+        all = all.concat(list)
+        offset += list.length
+        total = page.total ?? all.length
+      }
+      applyList(all, all.length)
       setAlbums(Array.isArray(albumList) ? albumList : [])
     } catch (err) {
       setError(err)

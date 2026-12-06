@@ -1013,3 +1013,234 @@ input[type='range'].timeline-range::-webkit-slider-thumb {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+
+/* --------------------------------------------------------------------------
+   后台（对齐 Album / Nuxt UI Dashboard 的视觉体系）
+   暖灰纸感、粉色主色、左侧分组导航、白色卡片、统一圆角。
+   -------------------------------------------------------------------------- */
+.app-dashboard {
+  --color-neutral-50: oklch(0.984 0.003 80);
+  --color-neutral-100: oklch(0.968 0.005 80);
+  --color-neutral-200: oklch(0.928 0.006 80);
+  --color-neutral-300: oklch(0.872 0.007 78);
+  --color-neutral-400: oklch(0.712 0.009 76);
+  --color-neutral-500: oklch(0.56 0.011 74);
+  --color-neutral-600: oklch(0.442 0.011 72);
+  --color-neutral-700: oklch(0.374 0.01 70);
+  --color-neutral-800: oklch(0.272 0.008 70);
+  --color-neutral-900: oklch(0.212 0.007 72);
+  --color-neutral-950: oklch(0.152 0.006 72);
+
+  --ui-bg: #fff;
+  --ui-bg-muted: oklch(0.966 0.004 80);
+  --ui-bg-elevated: oklch(0.936 0.006 80);
+  --ui-border: oklch(0.9 0.006 80);
+  --ui-border-accented: oklch(0.845 0.008 78);
+  --ui-text-highlighted: oklch(0.212 0.007 72);
+  --ui-text-toned: oklch(0.442 0.011 72);
+  --ui-text-muted: oklch(0.56 0.011 74);
+  --ui-text-dimmed: oklch(0.712 0.009 76);
+
+  min-height: 100vh;
+  background: var(--ui-bg-muted);
+  color: var(--ui-text-highlighted);
+  font-family: 'Rubik', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+.dark .app-dashboard {
+  --ui-bg: oklch(0.247 0.007 74);
+  --ui-bg-muted: oklch(0.193 0.006 74);
+  --ui-bg-elevated: oklch(0.298 0.008 74);
+  --ui-border: oklch(0.316 0.008 74);
+  --ui-border-accented: oklch(0.408 0.01 74);
+  --ui-text-highlighted: #fff;
+  --ui-text-toned: oklch(0.872 0.007 78);
+  --ui-text-muted: oklch(0.712 0.009 76);
+  --ui-text-dimmed: oklch(0.56 0.011 74);
+}
+
+.app-dashboard .card {
+  border: 1px solid var(--ui-border);
+  border-radius: 0.5rem;
+  background: var(--ui-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
+}
+
+.app-dashboard .btn {
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.app-dashboard .btn-primary {
+  background: #ec4899;
+  color: #fff;
+}
+
+.app-dashboard .btn-primary:hover {
+  background: #db2777;
+}
+
+.dark .app-dashboard .btn-primary {
+  background: #ec4899;
+  color: #fff;
+}
+
+.dark .app-dashboard .btn-primary:hover {
+  background: #db2777;
+}
+
+.app-dashboard .btn-soft {
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-toned);
+}
+
+.app-dashboard .btn-soft:hover {
+  background: var(--ui-border);
+}
+
+.app-dashboard .btn-danger {
+  background: rgb(244 63 94 / 0.1);
+  color: #e11d48;
+}
+
+.app-dashboard .btn-danger:hover {
+  background: rgb(244 63 94 / 0.18);
+}
+
+.app-dashboard .field {
+  border-color: var(--ui-border);
+  border-radius: 0.5rem;
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+}
+
+.app-dashboard .field:focus {
+  border-color: rgb(236 72 153 / 0.6);
+  box-shadow: 0 0 0 3px rgb(236 72 153 / 0.14);
+}
+
+.app-dashboard .label {
+  color: var(--ui-text-toned);
+}
+
+.app-dashboard input[type='checkbox'] {
+  accent-color: #ec4899;
+}
+
+.dash-sidebar {
+  border-right: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+}
+
+.dash-nav-label {
+  margin: 1rem 0.625rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--ui-text-dimmed);
+}
+
+.dash-nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.5rem;
+  padding: 0.45rem 0.625rem;
+  font-size: 0.8125rem;
+  font-weight: 450;
+  color: var(--ui-text-toned);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.dash-nav-link:hover {
+  background: var(--ui-bg-muted);
+  color: var(--ui-text-highlighted);
+}
+
+.dash-nav-link[data-active='true'] {
+  background: var(--ui-bg-muted);
+  color: var(--ui-text-highlighted);
+  font-weight: 500;
+}
+
+.dash-nav-link[data-active='true']::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 1rem;
+  border-radius: 999px;
+  background: #ec4899;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.dash-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  min-height: 3.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--ui-border);
+  background: color-mix(in oklab, var(--ui-bg) 86%, transparent);
+  padding: 0 1.5rem;
+  backdrop-filter: blur(14px);
+}
+
+.dash-panel {
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 0.5rem;
+  background: var(--ui-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
+}
+
+.dash-panel-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--ui-border);
+  background: color-mix(in oklab, var(--ui-bg-muted) 55%, var(--ui-bg));
+  padding: 0.75rem 1rem;
+}
+
+.dash-card-header {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem;
+}
+
+.dash-card-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ui-text-highlighted);
+}
+
+.dash-card-body {
+  padding: 1rem;
+}
+
+.dash-icon-box {
+  display: flex;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ui-border);
+  border-radius: 0.5rem;
+  background: var(--ui-bg-muted);
+  color: var(--ui-text-toned);
+}
+
+@media (max-width: 767px) {
+  .dash-header {
+    padding-left: 3.25rem;
+    padding-right: 1rem;
+  }
+}
