@@ -1,9 +1,88 @@
-# Memora · 清羽相册
+# Locus · 云岫相册
 
-个人旅行相册。React 19 + Vite 6 前端，Express 4 后端，数据可存 Turso（libSQL），
-图片可存七牛云 Kodo。
+一个面向个人使用的旅行相册，支持照片墙、相册、地图足迹与后台管理。
+前端 React 19 + Vite 6，后端 Express 4，数据可存 Turso（libSQL），图片可存七牛云 Kodo，
+也支持完全本地运行。
 
-## 本地开发
+## 功能特性
+
+**前台**
+
+- 瀑布流照片墙，按批次加载，不做一次性全量渲染
+- 相册浏览与相册详情，支持封面、隐藏相册
+- 地图足迹：按经纬度聚合照片，支持定位筛选
+- 照片详情：EXIF、标签、地点、点赞等表态
+- 深色/浅色主题与多语言
+
+**后台**
+
+- 概览：照片、相册、存储与访问统计
+- 照片管理：每批 24 张无限下滑、服务端搜索、批量操作、回收站
+- 相册管理：新建、编辑、排序、设置封面、批量加入照片
+- 设置：站点信息、品牌图、访问统计脚本
+- 账户：邮箱、密码、头像管理
+
+**工程能力**
+
+- 数据层分页：`?limit=&offset=` + `X-Total-Count`，不把整库读进内存
+- 本地 JSON 原子写：临时文件 + fsync + rename，保留 `.bak`
+- Turso 不可用时进入只读降级，避免双写分叉
+- 媒体处理移出请求链路：上传响应后异步生成缩略图
+- 存储抽象：`local` / `qiniu` 双驱动，可扩展 S3、R2
+- 备份/恢复脚本与单元、接口集成测试
+
+## 技术架构
+
+```
+浏览器
+  ├─ 静态资源（dist）───────────── CDN / EdgeOne Pages
+  └─ /api/* ───────────────────── Express (Cloud Functions 或自托管 Node)
+                                    ├─ server/store.js    业务层（集合按需加载）
+                                    ├─ server/db.js       持久层（Turso / db.json）
+                                    ├─ server/storage.js  图片存储适配器（本地 / 七牛）
+                                    └─ server/media-queue.js 缩略图异步队列
+```
+
+- **前端**：React 19、React Router、Vite 6、Tailwind CSS 4、maplibre-gl、Motion
+- **后端**：Express 4、multer、exifr、jsonwebtoken、bcryptjs、express-rate-limit
+- **数据**：Turso（libSQL）或本地 `data/db.json`，同一套内存模型
+- **图片**：本地磁盘或七牛 Kodo；七牛模式由浏览器直传，绕过函数请求体限制
+- **部署**：EdgeOne Pages + Cloud Functions，静态资源与接口分离
+
+### 数据层
+
+| 模式 | 触发条件 | 位置 |
+| --- | --- | --- |
+| 本地 | 不填 `TURSO_DATABASE_URL` | `data/db.json` |
+| Turso | 填了 `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | 远程 libSQL |
+
+启动时只加载 `users` 和 `settings`，照片、相册、回收站等集合在第一次真正访问时按需加载。
+公共照片列表走数据库分页，相册列表只取每个相册前 3 张封面，统计页在 Turso 模式下用 SQL 聚合。
+
+- 本地写入采用「临时文件 + fsync + rename」原子替换，并保留 `data/db.json.bak`
+- 配置了 Turso 但连接失败时进入**只读降级**：允许浏览和登录，拒绝写操作，`/api/health` 返回 `status: degraded`
+- 多实例写入通过 `meta.revision` 乐观锁避免内存快照互相覆盖
+- 可用 `MEMORA_DATA_DIR` 指定独立数据目录（测试或多实例部署）
+
+### 图片存储
+
+| 模式 | 触发条件 | 说明 |
+| --- | --- | --- |
+| 本地 | `QINIU_*` 未配全 | 存 `public/uploads/`；HEIC/HEIF 转 JPEG，缩略图异步生成 640px WebP |
+| 七牛 | `QINIU_ACCESS_KEY` / `SECRET_KEY` / `BUCKET` / `DOMAIN` 都填了 | 浏览器直传七牛，缩略图用 pfop 生成独立对象 |
+
+存储层通过 `server/storage.js` 的适配器注册表统一：内置 `local` / `qiniu`，
+后续接 S3、R2 只需实现同样的 `saveOriginal / createUploadTarget / probe / createThumbnail / remove`
+接口并注册，业务路由不需要改。也可以用 `STORAGE_DRIVER=local|qiniu` 显式指定驱动。
+
+七牛模式下上传流程：
+
+1. 前端 `GET /api/admin/upload/mode` 得知当前是 `qiniu`
+2. `POST /api/admin/upload/token` 拿到上传凭证（含 key、token、uploadUrl）
+3. 浏览器把文件直接 PUT/POST 到七牛（不经过函数）
+4. `POST /api/admin/upload/complete` 由服务端 probe 宽高与 EXIF 后落库
+
+## 快速开始
 
 ```bash
 npm install
@@ -15,138 +94,59 @@ npm run dev               # API :3001 + Web :5173
 
 ### 管理员账号
 
-密码不写在文档或代码里，**以数据库为准**：
+密码以数据库为准，不写在文档或代码里：
 
-- 数据库里已有管理员：直接用它在后台登录，后台「账户」页可改邮箱和密码；重启不会用环境变量覆盖。
+- 数据库里已有管理员：直接用它登录，后台「账户」页可改邮箱和密码，重启不会用环境变量覆盖
 - 数据库为空（首次初始化）：
-  - 在 `.env` 里设置 `ADMIN_PASSWORD` 即用它作为初始密码；
-  - 留空则生成一个随机强密码，**只在首次启动的控制台打印一次**，登录后请立即到「账户」页修改。该密码不会写入任何文件。
-- 生产环境首次部署（库内没有管理员）必须设置 `ADMIN_PASSWORD`，否则启动会报错退出，避免出现无人知晓的随机密码。
+  - 在 `.env` 设置 `ADMIN_PASSWORD` 即用它作为初始密码
+  - 留空则生成随机强密码，只在首次启动的控制台打印一次，登录后请立即修改
+- 生产环境首次部署（库内没有管理员）必须设置 `ADMIN_PASSWORD`，否则启动报错退出
 
-## 数据存储
+## 配置
 
-两种模式，由 `.env` 决定，**未配置时自动退回本地**：
-
-| 模式 | 触发条件 | 位置 |
-| --- | --- | --- |
-| 本地 | 不填 `TURSO_DATABASE_URL` | `data/db.json` |
-| Turso | 填了 `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | 远程 libSQL |
-
-启动时只加载 `users` 和 `settings`，照片、相册、回收站等集合在第一次真正访问时按需加载；
-公共照片列表走数据库分页（`?limit=&offset=` + `X-Total-Count`），不会把整库读进内存。
-管理端照片页同样是下滑自动加载（每批 24 张）+ 服务端搜索，不使用翻页按钮；
-相册列表只取每个相册前 3 张封面，统计页在 Turso 模式下用 SQL 聚合，不加载照片全表。
-
-- 本地 JSON 写入采用「临时文件 + fsync + rename」原子替换，并保留 `data/db.json.bak`。
-- 配置了 Turso 但连接失败时，服务进入**只读降级模式**：允许浏览和登录，拒绝写操作，`/api/health` 返回 `status: degraded`，不会偷偷写本地 `db.json` 造成双写分叉。
-- 可用 `MEMORA_DATA_DIR` 指定独立数据目录（测试或多实例部署）。
-
-Turso 模式下首次启动若远端为空，会自动把 `data/db.json` 导入一次。
-也可以手动迁移：
-
-```bash
-npm run migrate            # 目标库有数据时拒绝执行
-npm run migrate -- --force # 强制覆盖
-```
-
-## 图片存储
-
-同样两种模式：
-
-| 模式 | 触发条件 | 说明 |
-| --- | --- | --- |
-| 本地 | `QINIU_*` 未配全 | 存 `public/uploads/`；HEIC/HEIF 转 JPEG，缩略图在响应后异步生成 640px WebP |
-| 七牛 | `QINIU_ACCESS_KEY` / `SECRET_KEY` / `BUCKET` / `DOMAIN` 都填了 | 浏览器直传七牛，缩略图用 pfop 生成独立对象 |
-
-存储层通过 `server/storage.js` 的适配器注册表统一：内置 `local` / `qiniu`，后续接 S3、R2
-只需实现同样的 `saveOriginal / createUploadTarget / probe / createThumbnail / remove`
-接口并注册，业务路由不需要改。也可以用 `STORAGE_DRIVER=local|qiniu` 显式指定驱动。
-
-> 七牛空间在**亚太-新加坡（as0）** 时，上传域名必须用 `QINIU_UPLOAD_HOST=https://upload-as0.qiniup.com`，
-> 默认的 `upload.qiniup.com` 会返回 `incorrect region`。
-
-> **缩略图不使用 URL query**（`?imageView2/...`）。自定义域名的 CDN 若开启了「过滤参数」，
-> 缓存键不包含 query，同一个 key 的不同处理参数会互相污染（实测 `?attname=` 返回 `?imageInfo` 的 JSON）。
-> 因此上传完成后由服务端调 pfop 把缩略图落成 `thumbs/<name>.webp` 真实对象，宽高则由 `server/image-size.js` 解析文件头得到。
-
-
-七牛模式下上传流程：
-
-1. 前端 `GET /api/admin/upload/mode` 得知当前是 `qiniu`
-2. `POST /api/admin/upload/token` 拿到上传凭证（含 key、token、uploadUrl）
-3. 浏览器把文件直接 PUT/POST 到七牛（**不经过函数**，绕开 6 MB 请求体限制）
-4. `POST /api/admin/upload/complete` 由服务端 probe 宽高与 EXIF 后落库
-
-## 头像
-
-后台「账户」页可以上传头像，走的是和照片一样的两种模式，但**独立于照片集合**：
-
-| 接口 | 说明 |
-| --- | --- |
-| `GET /api/profile/avatar/mode` | 返回 `provider`（`qiniu` / `local`）与 8MB 上限 |
-| `POST /api/profile/avatar/token` | 七牛模式：签发只允许写 `…/avatars/u<id>-<时间戳>.webp` 的上传凭证 |
-| `POST /api/profile/avatar/complete` | 七牛模式：校验 key 属于当前用户后写库 |
-| `POST /api/profile/avatar` | 本地模式：multer 收文件，sharp 裁成 512×512 WebP |
-| `DELETE /api/profile/avatar` | 删除头像，`users[].avatar` 与 `settings.app.avatarUrl` 都置空 |
-
-要点：
-
-- 前端先用 canvas 居中裁成 512px 方形再上传，所以七牛链路不需要跑 pfop。
-- 写库时同时更新 `users[].avatar` 与 `settings.app.avatarUrl` —— 后者决定**未登录访客**在首页/登录页看到的头像。
-- **没有默认头像**：没上传就是空字符串，前端只渲染一个空白圆环，不放任何占位图，也不显示首字母。
-- 换头像会删除上一张自己生成的对象；外部链接、以及「设置」里手填的品牌图不会被删。
-- `complete` 只接受 `avatarKeyPrefix(user.id)` 开头的 key，避免借这个接口覆盖照片对象。
-- 七牛 CDN 开了 Referer 防盗链时，本地 `localhost` 会拿到 403（七牛返回 HTML，浏览器按 ORB 拦掉）。所以所有头像 `<img>` 都带 `referrerPolicy="no-referrer"`，不发送 Referer 即可正常加载。
-- Referer 白名单里要同时放行 `portal.qiniu.com`，否则**七牛控制台的文件详情预览**会显示「预览失败」（控制台也是从 `portal.qiniu.com` 取图）。
-- `complete` 用七牛 rs 管理接口的 `stat`（约 0.4s）确认对象存在，不从 CDN 拉字节。CDN 回源慢的时候，`.stat` 这条路径能把整个上传从 30 秒级压到 1 秒内。
-- 前端直传七牛时 `XMLHttpRequest.withCredentials` 必须是 `false`：七牛 CORS 返回 `Access-Control-Allow-Origin: *`，带凭证的请求会被浏览器直接挡掉。
-
-## 部署到 EdgeOne
-
-仓库已带 `edgeone.json` 与 `cloud-functions/[[default]].js`：
-
-- 静态产物由 `npm run build` 生成到 `dist/`，EdgeOne Pages 的 CDN 直接托管
-- 其余请求（含 `/api/*`）落到 Cloud Functions 里的 Express 实例
-
-部署前在 EdgeOne 控制台配置环境变量：
+常用环境变量：
 
 ```
-TURSO_DATABASE_URL
+TURSO_DATABASE_URL      # 不填则用本地 data/db.json
 TURSO_AUTH_TOKEN
-QINIU_ACCESS_KEY
+QINIU_ACCESS_KEY        # 四项齐全才启用七牛
 QINIU_SECRET_KEY
 QINIU_BUCKET
 QINIU_DOMAIN
-JWT_SECRET
-# 仅当目标库里没有任何管理员时才需要；库内已有管理员则无需配置，也不应配置
-ADMIN_EMAIL
+JWT_SECRET              # 生产必填
+ADMIN_EMAIL             # 仅空库初始化时使用
 ADMIN_PASSWORD
+STORAGE_DRIVER          # 可选：local | qiniu
 ```
 
-> 生产首次部署必须设置 `ADMIN_PASSWORD`（库内没有管理员时）。密码以数据库为准，
-> 不要在任何文档、脚本或聊天记录里明文保存它。
+七牛空间在亚太-新加坡（as0）时，上传域名需设置为
+`QINIU_UPLOAD_HOST=https://upload-as0.qiniup.com`，默认域名会返回 `incorrect region`。
 
-注意：EdgeOne Cloud Functions 没有持久磁盘，**必须**配置 Turso + 七牛，
-否则数据与图片都无处可存。
+## 部署
 
-多实例写入通过 Turso 的 `meta.revision` 做乐观锁：如果另一个函数实例已经先写过数据，
-本次写入会被取消并进入只读模式，`/api/health` 返回 `status: degraded` 和冲突原因，
-避免两个内存快照互相覆盖。遇到这种情况重启/重新部署当前实例即可。
+`edgeone.json` 与 `cloud-functions/[[default]].js` 已就绪：
+
+- `npm run build` 生成 `dist/`，由 EdgeOne Pages 的 CDN 托管静态资源
+- 其余请求（含 `/api/*`）落到 Cloud Functions 里的 Express 实例
+
+EdgeOne Cloud Functions 没有持久磁盘，**必须**配置 Turso + 七牛，否则数据与图片都无处可存。
+
+自托管时直接 `npm start`，用本地磁盘与 `data/db.json` 即可。
 
 ## 备份与恢复
 
 只备份数据库记录，不包含七牛/本地图片对象：
 
 ```bash
-# 备份到 backups/memora-<时间>.json
+# 备份到 backups/locus-<时间>.json
 npm run backup
 
 # 恢复（Turso 已有数据时默认拒绝；--force 会全量覆盖）
-npm run restore -- backups/memora-xxxx.json --force
+npm run restore -- backups/locus-xxxx.json --force
 ```
 
-备份文件里附带 `storageKeys` 清单，可用来核对七牛对象是否齐全；图片本身请在七牛控制台
-开启版本管理或定期同步到另一个 Bucket。
+备份文件附带 `storageKeys` 清单，可用来核对七牛对象是否齐全；
+图片本身建议在七牛控制台开启版本管理或定期同步到另一个 Bucket。
 
 ## 目录
 
@@ -156,21 +156,37 @@ server/store.js       业务层（启动只加载用户/设置，其余集合按
 server/db.js          持久层（Turso / db.json 双驱动，原子写 + 只读降级）
 server/storage.js     图片存储适配器（本地 / 七牛，可扩展 S3、R2）
 server/media-queue.js 本地缩略图异步队列
-scripts/              迁移与验证脚本
+scripts/              迁移、备份、恢复与构建清理脚本
 cloud-functions/      EdgeOne 函数入口
 tests/                node:test 单元与 API 集成测试
 ```
 
-## 开源协议
+## 参考与致谢
 
-Travel 使用 **MIT** 许可证，完整文本见 [LICENSE](LICENSE)。
+本项目的产品思路、数据模型和后台界面参考了以下开源项目：
 
-参考项目与上游授权：
+| 项目 | 关系 | 许可证 |
+| --- | --- | --- |
+| [Album](https://github.com/qingyu-org/Album) | 主要参考对象：相册数据模型、后台布局与交互 | **MIT**（Copyright (c) 2025 Timothy Yin） |
+| [ChronoFrame](https://github.com/HoshinoSuzumi/chronoframe) | Album 的上游项目，参考其相册与地图理念 | 当前版本 **AGPL-3.0-only**；`packages/contracts`、`packages/webgl-image` 为 **MIT**；切换前历史版本（commit `79db805` 及更早）为 **MIT** |
 
-- **Album**（<https://github.com/qingyu-org/Album>）：MIT，Copyright (c) 2025 Timothy Yin。
-- **ChronoFrame**（Album 的上游）：当前版本 **AGPL-3.0-only**；`packages/contracts`、
-  `packages/webgl-image` 为 MIT；许可证切换前的历史版本（commit `79db805` 及更早）仍为 MIT。
+Locus 是独立的 JavaScript 实现，**没有包含** ChronoFrame 的 Go 源码或 `packages/` 代码。
+如果后续从 Album 或 ChronoFrame 复制代码、界面素材或文档，请保留对应版权声明；
+不要把当前 ChronoFrame 的 AGPL 代码直接放进本项目后继续以 MIT 发布。
 
-Travel 是独立的 JavaScript 实现，没有包含 ChronoFrame 的 Go 源码。若你从 Album 或
-ChronoFrame 复制了代码、素材或文档，请保留对应版权声明，并注意不要把 AGPL 代码
-直接放进 MIT 项目。更完整的说明见 [NOTICE.md](NOTICE.md)。
+主要第三方依赖的授权情况（具体以各包 `LICENSE` 为准）：
+
+| 依赖 | 许可证 |
+| --- | --- |
+| React / React DOM / Express / cookie-parser / multer | MIT |
+| bcryptjs / jsonwebtoken / express-rate-limit / @libsql/client / qiniu | MIT |
+| maplibre-gl | BSD-3-Clause |
+| sharp | Apache-2.0 |
+| @tabler/icons-react / motion / clsx / dayjs / thumbhash | MIT |
+| Vite / Tailwind CSS | MIT |
+| @fontsource/pacifico、@fontsource/rubik | SIL Open Font License 1.1 |
+
+## 许可证
+
+本项目采用 **MIT** 许可证，完整文本见 [LICENSE](LICENSE)。
+更详细的来源与依赖授权说明见 [NOTICE.md](NOTICE.md)。
