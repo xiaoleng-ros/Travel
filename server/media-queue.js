@@ -7,7 +7,6 @@
 // - 任务失败只记录日志，不影响已经入库的照片（前端会继续回退原图）。
 // ---------------------------------------------------------------------------
 import fs from 'node:fs'
-import sharp from 'sharp'
 import { saveDb, updatePhoto } from './store.js'
 
 const QUEUE = []
@@ -39,6 +38,10 @@ function runNext() {
 
 async function generate({ photoId, originalPath, thumbPath, thumbKey, width }) {
   if (!fs.existsSync(originalPath)) return
+  // 关键：sharp 是原生模块，不能在模块顶层静态导入。
+  // EdgeOne 等 Serverless 运行时没有对应平台二进制，静态导入会让函数冷启动直接
+  // 崩溃（表现为所有 /api 请求 502）。七牛模式下也不会走到这里，按需加载即可。
+  const sharp = (await import('sharp')).default
   await sharp(originalPath)
     .rotate()
     .resize({ width, height: width, fit: 'inside', withoutEnlargement: true })
