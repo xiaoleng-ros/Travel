@@ -119,8 +119,8 @@ ADMIN_PASSWORD
 STORAGE_DRIVER          # 可选：local | qiniu
 ```
 
-七牛空间在亚太-新加坡（as0）时，上传域名需设置为
-`QINIU_UPLOAD_HOST=https://upload-as0.qiniup.com`，默认域名会返回 `incorrect region`。
+七牛空间如果不在默认区域，需要把 `QINIU_UPLOAD_HOST` 调整为该区域对应的上传域名
+（以七牛控制台显示的为准），否则会返回 `incorrect region`。
 
 ## 部署
 

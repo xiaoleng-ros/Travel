@@ -9,7 +9,7 @@ import sharp from 'sharp'
 const AK = process.env.T_QINIU_AK
 const SK = process.env.T_QINIU_SK
 const BUCKET = process.env.T_QINIU_BUCKET
-const DOMAIN = 'img.iceuu.icu'
+const DOMAIN = process.env.T_QINIU_DOMAIN
 const UP_HOST = process.env.T_QINIU_UPLOAD_HOST
 
 function request(url, { method = 'GET', headers = {}, body } = {}) {

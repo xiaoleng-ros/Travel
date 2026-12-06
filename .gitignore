@@ -5,8 +5,12 @@ data/
 backups/
 public/uploads/
 public/seed-thumbs/
+# 所有本地环境变量文件都禁止提交，只保留模板
 .env
 .env.local
+.env.*
+!.env.example
+!.env.edgeone.example
 *.log
 *.zip
 .DS_Store

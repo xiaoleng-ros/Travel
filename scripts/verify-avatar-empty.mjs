@@ -132,7 +132,7 @@ async function main() {
     `(()=>{const i=document.querySelector('section img');return JSON.stringify({src:i?.getAttribute('src')||'',w:i?.naturalWidth||0,body:document.body.innerText.slice(0,300)})})()`,
   )
   const au = JSON.parse(afterUpload)
-  pass('上传后显示 CDN 头像且加载成功', /iceuu\.icu\/photos\/avatars\//.test(au.src) && au.w === 512, afterUpload.slice(0, 260))
+  pass('上传后显示 CDN 头像且加载成功', /\/photos\/avatars\//.test(au.src) && au.w === 512, afterUpload.slice(0, 260))
 
   // ---- 3. 移除 ----
   await ev(`(()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.trim().includes('移除头像'))?.click();return 'clicked'})()`)

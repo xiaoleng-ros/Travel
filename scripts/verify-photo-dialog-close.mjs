@@ -103,7 +103,7 @@ async function main() {
   // 点开第一张照片的编辑弹窗（点缩略图）
   const openEdit = await evaluate(`
     (() => {
-      const img = document.querySelector('img[src*="seed-thumbs"], img[src*="img.iceuu.icu"]');
+      const img = document.querySelector('img[src*="seed-thumbs"], img[src*="/photos/"]');
       if (!img) return 'no-image';
       img.click();
       return 'clicked-image';
@@ -130,7 +130,7 @@ async function main() {
   // 再开一次，测遮罩
   await evaluate(`
     (() => {
-      const img = document.querySelector('img[src*="seed-thumbs"], img[src*="img.iceuu.icu"]');
+      const img = document.querySelector('img[src*="seed-thumbs"], img[src*="/photos/"]');
       img?.click();
     })()
   `)

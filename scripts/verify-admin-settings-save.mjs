@@ -13,7 +13,7 @@ const height = Number(process.argv[5] || 1000)
 const dark = process.argv[6] === 'dark'
 
 const SECRET = process.env.JWT_SECRET || 'memora-local-development-secret-please-change-me-2026'
-const token = jwt.sign({ id: 1, email: 'iceuucloud@yeah.net', jti: crypto.randomUUID() }, SECRET, {
+const token = jwt.sign({ id: 1, email: 'admin@memora.local', jti: crypto.randomUUID() }, SECRET, {
   expiresIn: '1h',
 })
 

@@ -101,7 +101,7 @@ async function main() {
   const avatarAfter = await ev(
     `(()=>{const i=document.querySelector('section img');return JSON.stringify({src:i?.getAttribute('src')||'',w:i?.naturalWidth||0})})()`,
   )
-  pass('头像换成 CDN 且加载成功', /iceuu\.icu\/photos\/avatars\//.test(avatarAfter) && /"w":512/.test(avatarAfter), avatarAfter.slice(0, 110))
+  pass('头像换成 CDN 且加载成功', /\/photos\/avatars\//.test(avatarAfter) && /"w":512/.test(avatarAfter), avatarAfter.slice(0, 110))
 
   // ---- 2. 改用户名 ----
   await ev(`(async()=>{

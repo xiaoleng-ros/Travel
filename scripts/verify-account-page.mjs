@@ -37,8 +37,8 @@ const uBad = await call('/api/profile', { method: 'POST', body: JSON.stringify({
 ok('用户名 1 字符被拒', uBad.status === 400, JSON.stringify(uBad.body))
 const eBad = await call('/api/profile', { method: 'POST', body: JSON.stringify({ email: 'not-an-email' }) })
 ok('非法邮箱被拒', eBad.status === 400, JSON.stringify(eBad.body))
-const e = await call('/api/profile', { method: 'POST', body: JSON.stringify({ email: 'xiaoleng@memora.local' }) })
-ok('改邮箱', e.status === 200 && e.body.user.email === 'xiaoleng@memora.local', e.body.user?.email)
+const e = await call('/api/profile', { method: 'POST', body: JSON.stringify({ email: 'admin@memora.local' }) })
+ok('改邮箱', e.status === 200 && e.body.user.email === 'admin@memora.local', e.body.user?.email)
 const eBack = await call('/api/profile', { method: 'POST', body: JSON.stringify({ email: EMAIL }) })
 ok('邮箱改回', eBack.status === 200 && eBack.body.user.email === EMAIL)
 
